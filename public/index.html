@@ -53,22 +53,18 @@
             <h2 id="map-title">Bản đồ</h2>
             <p id="map-status" class="status"></p>
           </div>
-          <div class="map-refresh" role="group" aria-label="Thời gian cập nhật">
-            <button type="button" data-map-ms="1000">1s</button>
-            <button type="button" data-map-ms="3000">3s</button>
-            <button type="button" data-map-ms="5000">5s</button>
-            <button type="button" data-map-ms="10000">10s</button>
-            <button type="button" data-map-ms="15000">15s</button>
-          </div>
+          <label class="map-refresh">
+            <span>Cập nhật</span>
+            <select id="map-interval" aria-label="Thời gian cập nhật">
+              <option value="1000">1 giây</option>
+              <option value="3000">3 giây</option>
+              <option value="5000">5 giây</option>
+              <option value="10000">10 giây</option>
+              <option value="15000">15 giây</option>
+            </select>
+          </label>
         </div>
         <div id="map-fleets" class="map-fleets"></div>
-        <ul class="map-legend" aria-label="Chú giải màu">
-          <li><i class="swatch line-go"></i> Lộ trình đi</li>
-          <li><i class="swatch line-back"></i> Lộ trình về</li>
-          <li><i class="swatch bus-go"></i> Xe theo lộ trình đi</li>
-          <li><i class="swatch bus-back"></i> Xe theo lộ trình về</li>
-          <li><i class="swatch passed"></i> Xe đã đi qua điểm</li>
-        </ul>
         <div id="map"></div>
       </section>
 

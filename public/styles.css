@@ -471,7 +471,7 @@ button {
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  align-items: flex-start;
+  align-items: center;
 }
 
 .map-head h2 {
@@ -480,26 +480,28 @@ button {
   letter-spacing: -0.03em;
 }
 
-.map-refresh {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
+.map-panel .status {
+  margin-top: 2px;
 }
 
-.map-refresh button {
+.map-refresh {
+  display: grid;
+  gap: 2px;
+  flex: none;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.map-refresh select {
   border: 1px solid var(--line);
   background: #fff;
+  color: var(--ink);
   border-radius: 999px;
-  padding: 6px 10px;
+  padding: 8px 12px;
+  font: inherit;
   font-weight: 700;
   cursor: pointer;
-}
-
-.map-refresh button.active {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: #fff;
 }
 
 .map-fleets {
@@ -597,58 +599,6 @@ button {
 .bus-pin.passed b {
   background: #7c3aed;
   color: #fff;
-}
-
-.map-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 14px;
-  margin: 10px 0 0;
-  padding: 0;
-  list-style: none;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.map-legend li {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.map-legend .swatch {
-  width: 22px;
-  height: 3px;
-  border-radius: 999px;
-  display: inline-block;
-}
-
-.map-legend .line-go {
-  background: #1d4ed8;
-}
-
-.map-legend .line-back {
-  background: #c2410c;
-}
-
-.map-legend .bus-go,
-.map-legend .bus-back,
-.map-legend .passed {
-  width: 14px;
-  height: 14px;
-}
-
-.map-legend .bus-go {
-  background: #0ea5e9;
-}
-
-.map-legend .bus-back {
-  background: #f59e0b;
-}
-
-.map-legend .passed {
-  background: #7c3aed;
 }
 
 .bus-pin.stale {
@@ -756,7 +706,6 @@ button {
   }
 
   .wrap:has([data-view="arrivals"]:not([hidden])),
-  .wrap:has([data-view="map"]:not([hidden])),
   .wrap:has([data-view="route"]:not([hidden])) {
     min-height: 100dvh;
     display: flex;
@@ -764,9 +713,23 @@ button {
     padding-bottom: calc(12px + env(safe-area-inset-bottom));
   }
 
+  .wrap:has([data-view="map"]:not([hidden])) {
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding-top: 8px;
+    padding-bottom: calc(8px + env(safe-area-inset-bottom));
+  }
+
+  .wrap:has([data-view="map"]:not([hidden])) .mast {
+    display: none;
+  }
+
   .mast h1 {
     margin: 2px 0 10px;
-    font-size: 26px;
+    font-size: 22px;
   }
 
   .lede {
@@ -777,9 +740,14 @@ button {
     position: sticky;
     top: env(safe-area-inset-top);
     z-index: 30;
-    margin: 0 0 12px;
-    padding: 8px 0;
+    margin: 0 0 8px;
+    padding: 4px 0;
     background: var(--paper);
+  }
+
+  .menu button {
+    padding: 6px 12px;
+    font-size: 13px;
   }
 
   .menu::before {
@@ -795,8 +763,8 @@ button {
   .menu button,
   .chip,
   .map-fleet,
-  .map-refresh button {
-    min-height: 40px;
+  .map-refresh select {
+    min-height: 36px;
   }
 
   .watch:not([hidden]),
@@ -815,9 +783,23 @@ button {
   }
 
   .watch h2,
-  .map-head h2,
   .path-panel h2 {
-    font-size: 22px;
+    font-size: 20px;
+  }
+
+  .map-panel {
+    padding: 10px;
+  }
+
+  .map-head h2 {
+    font-size: 16px;
+  }
+
+  .map-panel .status,
+  .map-fleet,
+  .map-refresh,
+  .map-refresh select {
+    font-size: 12px;
   }
 
   .watch-actions,
@@ -862,36 +844,24 @@ button {
     white-space: nowrap;
   }
 
-  .map-head {
-    display: grid;
-    gap: 8px;
-  }
-
-  .map-refresh,
-  .map-fleets,
-  .map-legend {
+  .map-fleets {
     flex-wrap: nowrap;
     min-width: 0;
+    margin-top: 6px;
     overflow-x: auto;
     overscroll-behavior-x: contain;
   }
 
-  .map-refresh button,
-  .map-fleet,
-  .map-legend li {
+  .map-fleet {
     flex: none;
-  }
-
-  .map-fleets,
-  .map-legend {
-    margin-top: 8px;
+    padding: 4px 8px;
   }
 
   #map {
     flex: 1;
     height: auto;
-    min-height: 280px;
-    margin-top: 8px;
+    min-height: 0;
+    margin-top: 6px;
     touch-action: none;
   }
 

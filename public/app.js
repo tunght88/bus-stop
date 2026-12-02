@@ -18,7 +18,7 @@ const viewPanels = document.querySelectorAll(".view");
 const mapTitle = document.querySelector("#map-title");
 const mapStatus = document.querySelector("#map-status");
 const mapFleets = document.querySelector("#map-fleets");
-const mapRefresh = document.querySelector(".map-refresh");
+const mapRefresh = document.querySelector("#map-interval");
 const autoBox = document.querySelector("#auto");
 const pathForm = document.querySelector("#path-form");
 const vinbusInput = document.querySelector("#vinbus-code");
@@ -432,11 +432,7 @@ function loadMapInterval() {
 }
 
 function renderMapInterval() {
-  mapRefresh.querySelectorAll("button").forEach((button) => {
-    const on = Number(button.dataset.mapMs) === state.mapMs;
-    button.classList.toggle("active", on);
-    button.setAttribute("aria-pressed", on ? "true" : "false");
-  });
+  mapRefresh.value = String(state.mapMs);
 }
 
 function armMapTimer() {
@@ -989,14 +985,11 @@ function visibleMapFleet() {
   return shown.length === 1 ? shown[0] : "";
 }
 
-mapRefresh.addEventListener("click", (event) => {
-  const button = event.target.closest("button[data-map-ms]");
-  if (!button) return;
-  const ms = Number(button.dataset.mapMs);
+mapRefresh.addEventListener("change", () => {
+  const ms = Number(mapRefresh.value);
   if (!MAP_INTERVALS.includes(ms) || ms === state.mapMs) return;
   state.mapMs = ms;
   localStorage.setItem(MAP_INTERVAL_KEY, String(ms));
-  renderMapInterval();
   armMapTimer();
 });
 renderMapInterval();
