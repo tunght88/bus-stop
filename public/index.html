@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Xe sắp tới điểm dừng</title>
+    <link rel="stylesheet" href="/vendor/leaflet.css" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="wrap">
+      <header class="mast">
+        <p class="eyebrow">bản đồ bus · Hà Nội</p>
+        <h1>Xe sắp tới điểm dừng</h1>
+        <p class="lede">
+          Khoảng cách và thời gian còn lại lấy từ GPS xe buýt, làm mới theo chu kỳ.
+        </p>
+      </header>
+
+      <nav class="menu" aria-label="Chức năng">
+        <button type="button" data-view="arrivals" aria-current="page">Xe sắp tới</button>
+        <button type="button" data-view="map">Bản đồ</button>
+        <button type="button" data-view="search">Tìm điểm</button>
+        <button type="button" data-view="favorites" id="favorites-nav">Yêu thích</button>
+        <button type="button" data-view="route">Lộ trình</button>
+      </nav>
+
+      <section class="panel watch view" id="watch" data-view="arrivals">
+        <div class="watch-head">
+          <div>
+            <p class="kicker" id="stop-street"></p>
+            <h2 id="stop-name">Điểm dừng</h2>
+            <p class="meta" id="stop-meta"></p>
+            <p class="meta" id="places"></p>
+          </div>
+          <div class="watch-actions">
+            <button id="favorite" type="button">Lưu điểm</button>
+            <label class="toggle">
+              <input id="auto" type="checkbox" checked />
+              <span>Tự làm mới</span>
+            </label>
+            <button id="refresh" type="button">Làm mới</button>
+          </div>
+        </div>
+        <div id="routes" class="routes"></div>
+        <p id="status" class="status"></p>
+        <div id="buses" class="buses"></div>
+      </section>
+
+      <section class="panel map-panel view" data-view="map" hidden>
+        <div class="map-head">
+          <div>
+            <h2 id="map-title">Bản đồ</h2>
+            <p id="map-status" class="status"></p>
+          </div>
+          <div class="map-refresh" role="group" aria-label="Thời gian cập nhật">
+            <button type="button" data-map-ms="1000">1s</button>
+            <button type="button" data-map-ms="3000">3s</button>
+            <button type="button" data-map-ms="5000">5s</button>
+            <button type="button" data-map-ms="10000">10s</button>
+            <button type="button" data-map-ms="15000">15s</button>
+          </div>
+        </div>
+        <div id="map-fleets" class="map-fleets"></div>
+        <ul class="map-legend" aria-label="Chú giải màu">
+          <li><i class="swatch line-go"></i> Lộ trình đi</li>
+          <li><i class="swatch line-back"></i> Lộ trình về</li>
+          <li><i class="swatch bus-go"></i> Xe theo lộ trình đi</li>
+          <li><i class="swatch bus-back"></i> Xe theo lộ trình về</li>
+          <li><i class="swatch passed"></i> Xe đã đi qua điểm</li>
+        </ul>
+        <div id="map"></div>
+      </section>
+
+      <section class="panel search-panel view" data-view="search" hidden>
+        <label class="field">
+          <span>Tìm điểm dừng</span>
+          <input
+            id="query"
+            type="search"
+            placeholder="Ví dụ: Vincom Tower, Kim Mã, Cầu Giấy"
+            autocomplete="off"
+          />
+        </label>
+        <ul id="stop-list" class="stop-list" hidden></ul>
+      </section>
+
+      <section class="panel favorites view" id="favorites" data-view="favorites" hidden>
+        <div class="favorites-head">
+          <h2>Điểm yêu thích</h2>
+          <p>Kéo thả để sắp xếp</p>
+        </div>
+        <p id="favorites-empty" class="empty">Chưa có điểm yêu thích. Mở một điểm rồi bấm Lưu điểm.</p>
+        <ul id="favorite-list" class="favorite-list"></ul>
+      </section>
+
+      <section class="panel path-panel view" data-view="route" hidden>
+        <form id="path-form" class="path-form">
+          <label class="field">
+            <span>Lộ trình VinBus</span>
+            <input id="vinbus-code" placeholder="Ví dụ: E07" autocomplete="off" />
+          </label>
+          <button id="vinbus-go" type="submit">Xem đường đi</button>
+        </form>
+        <div id="path" hidden>
+          <p class="kicker" id="path-code"></p>
+          <h2 id="path-name"></h2>
+          <p class="meta" id="path-meta"></p>
+          <div id="path-dirs" class="routes"></div>
+          <p id="path-status" class="status"></p>
+          <div id="path-buses" class="buses"></div>
+          <ol id="path-stops" class="path-stops"></ol>
+        </div>
+      </section>
+    </main>
+    <script src="/vendor/leaflet.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>
