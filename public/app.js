@@ -479,6 +479,15 @@ function ensureMap() {
   return state.map;
 }
 
+window.addEventListener("resize", () => {
+  if (state.view === "map" && state.map) state.map.invalidateSize();
+});
+
+window.addEventListener("orientationchange", () => {
+  if (state.view !== "map") return;
+  requestAnimationFrame(() => ensureMap());
+});
+
 function plateKey(plate) {
   return String(plate || "")
     .replace(/[^0-9A-Za-z]/g, "")
@@ -839,7 +848,7 @@ function renderFavorites() {
     });
 
     item.addEventListener("dragstart", (event) => {
-      if (event.target.closest(".favorite-remove")) {
+      if (item.dataset.sorting === "pointer" || event.target.closest(".favorite-remove")) {
         event.preventDefault();
         return;
       }
@@ -849,10 +858,29 @@ function renderFavorites() {
     });
     item.addEventListener("dragend", () => {
       item.classList.remove("dragging");
-      const order = [...favoriteList.children].map((row) => Number(row.dataset.index));
-      state.favorites = order.map((position) => state.favorites[position]).filter(Boolean);
-      saveFavorites();
-      renderFavorites();
+      saveFavoriteOrder();
+    });
+
+    grip.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      event.preventDefault();
+      item.dataset.sorting = "pointer";
+      item.classList.add("dragging");
+      grip.setPointerCapture(event.pointerId);
+      const move = (ev) => placeFavoriteRow(ev.clientY);
+      const end = () => {
+        grip.removeEventListener("pointermove", move);
+        grip.removeEventListener("pointerup", end);
+        grip.removeEventListener("pointercancel", end);
+        if (item.isConnected) {
+          item.classList.remove("dragging");
+          delete item.dataset.sorting;
+        }
+        saveFavoriteOrder();
+      };
+      grip.addEventListener("pointermove", move);
+      grip.addEventListener("pointerup", end);
+      grip.addEventListener("pointercancel", end);
     });
 
     item.append(grip, open, remove);
@@ -860,16 +888,29 @@ function renderFavorites() {
   });
 }
 
-favoriteList.addEventListener("dragover", (event) => {
-  event.preventDefault();
+function placeFavoriteRow(clientY) {
   const dragging = favoriteList.querySelector(".dragging");
   if (!dragging) return;
   const after = [...favoriteList.children].find((row) => {
     if (row === dragging) return false;
     const box = row.getBoundingClientRect();
-    return event.clientY < box.top + box.height / 2;
+    return clientY < box.top + box.height / 2;
   });
   favoriteList.insertBefore(dragging, after || null);
+}
+
+function saveFavoriteOrder() {
+  const order = [...favoriteList.children].map((row) => Number(row.dataset.index));
+  const next = order.map((position) => state.favorites[position]).filter(Boolean);
+  if (next.length !== state.favorites.length) return;
+  state.favorites = next;
+  saveFavorites();
+  renderFavorites();
+}
+
+favoriteList.addEventListener("dragover", (event) => {
+  event.preventDefault();
+  placeFavoriteRow(event.clientY);
 });
 
 function toggleFavorite() {

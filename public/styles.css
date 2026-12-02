@@ -203,6 +203,7 @@ button {
   cursor: grab;
   text-align: center;
   user-select: none;
+  touch-action: none;
   letter-spacing: -0.12em;
 }
 
@@ -743,15 +744,177 @@ button {
 }
 
 @media (max-width: 680px) {
+  body {
+    padding-top: env(safe-area-inset-top);
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+
+  .wrap {
+    width: min(880px, calc(100% - 20px));
+    padding: 12px 0 calc(16px + env(safe-area-inset-bottom));
+  }
+
+  .wrap:has([data-view="arrivals"]:not([hidden])),
+  .wrap:has([data-view="map"]:not([hidden])),
+  .wrap:has([data-view="route"]:not([hidden])) {
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+
+  .mast h1 {
+    margin: 2px 0 10px;
+    font-size: 26px;
+  }
+
+  .lede {
+    display: none;
+  }
+
+  .menu {
+    position: sticky;
+    top: env(safe-area-inset-top);
+    z-index: 30;
+    margin: 0 0 12px;
+    padding: 8px 0;
+    background: var(--paper);
+  }
+
+  .menu::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 100%;
+    height: env(safe-area-inset-top);
+    background: var(--paper);
+  }
+
+  .menu button,
+  .chip,
+  .map-fleet,
+  .map-refresh button {
+    min-height: 40px;
+  }
+
+  .watch:not([hidden]),
+  .map-panel:not([hidden]),
+  .path-panel:not([hidden]) {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
   .watch-head,
   .bus {
     grid-template-columns: 1fr;
     display: grid;
   }
 
+  .watch h2,
+  .map-head h2,
+  .path-panel h2 {
+    font-size: 22px;
+  }
+
   .watch-actions,
   .eta {
     justify-content: flex-start;
     text-align: left;
+  }
+
+  .watch-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  #favorite,
+  #refresh,
+  .toggle,
+  .favorite-remove {
+    min-height: 44px;
+  }
+
+  .favorite-remove {
+    min-width: 44px;
+  }
+
+  .buses,
+  .path-stops {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+    overflow: auto;
+  }
+
+  .path-panel .buses {
+    flex: none;
+    overflow: visible;
+  }
+
+  .fleet li span,
+  .on-route-bus span,
+  .eta {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .map-head {
+    display: grid;
+    gap: 8px;
+  }
+
+  .map-refresh,
+  .map-fleets,
+  .map-legend {
+    flex-wrap: nowrap;
+    min-width: 0;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+  }
+
+  .map-refresh button,
+  .map-fleet,
+  .map-legend li {
+    flex: none;
+  }
+
+  .map-fleets,
+  .map-legend {
+    margin-top: 8px;
+  }
+
+  #map {
+    flex: 1;
+    height: auto;
+    min-height: 280px;
+    margin-top: 8px;
+    touch-action: none;
+  }
+
+  .path-form {
+    grid-template-columns: 1fr;
+  }
+
+  #vinbus-go {
+    width: 100%;
+  }
+
+  #path:not([hidden]) {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .favorite-list li {
+    grid-template-columns: 44px 1fr auto;
+  }
+
+  .grip {
+    min-height: 44px;
   }
 }
