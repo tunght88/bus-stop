@@ -1,8 +1,9 @@
 const http = require("http");
+const https = require("https");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { execFile, execFileSync } = require("child_process");
+const { execFileSync } = require("child_process");
 
 const PORT = Number(process.env.PORT) || 8787;
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -151,44 +152,103 @@ function vinbusGet(pathname) {
   return delay(wait).then(() => vinbusFetch(pathname));
 }
 
-function vinbusFetch(pathname) {
+function readBody(res) {
   return new Promise((resolve, reject) => {
-    const proxy = getProxy();
-    const args = [
-      "--max-time",
-      "25",
-      "-s",
-      `${VINBUS}${pathname}`,
-      "-H",
-      "Accept: application/json",
-      "-H",
-      "Origin: https://maps.vinbus.vn",
-      "-H",
-      "Referer: https://maps.vinbus.vn/",
-    ];
-    if (proxy) args.unshift("--proxy", proxy.origin);
-    execFile(
-      "curl.exe",
-      args,
-      { encoding: "utf8", maxBuffer: 12 * 1024 * 1024 },
-      (error, stdout) => {
-        if (error) {
-          reject(new Error("Không kết nối được VinBus."));
-          return;
-        }
-        const raw = String(stdout || "").trim();
-        if (raw.includes("Too many requests") || raw.includes('"code":429')) {
-          vinbusPauseUntil = Math.max(vinbusPauseUntil, Date.now() + 2000);
-          reject(new Error("VinBus đang giới hạn tần suất."));
-          return;
-        }
-        try {
-          resolve(decryptVinbus(raw));
-        } catch {
-          reject(new Error("Không đọc được lộ trình VinBus."));
-        }
+    const chunks = [];
+    let size = 0;
+    res.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > 12 * 1024 * 1024) {
+        res.destroy();
+        reject(new Error("Không kết nối được VinBus."));
+        return;
       }
-    );
+      chunks.push(chunk);
+    });
+    res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    res.on("error", () => reject(new Error("Không kết nối được VinBus.")));
+  });
+}
+
+function vinbusRequest(target, socket) {
+  const headers = {
+    Accept: "application/json",
+    Host: target.host,
+    Origin: "https://maps.vinbus.vn",
+    Referer: "https://maps.vinbus.vn/",
+  };
+  const options = {
+    hostname: target.hostname,
+    port: 443,
+    path: `${target.pathname}${target.search}`,
+    method: "GET",
+    headers,
+    timeout: 25000,
+  };
+  if (socket) {
+    options.socket = socket;
+    options.agent = false;
+  }
+  return https.request(options);
+}
+
+function vinbusFetch(pathname) {
+  const target = new URL(`${VINBUS}${pathname}`);
+  const proxy = getProxy();
+  return new Promise((resolve, reject) => {
+    const done = (error, raw) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      const text = String(raw || "").trim();
+      if (text.includes("Too many requests") || text.includes('"code":429')) {
+        vinbusPauseUntil = Math.max(vinbusPauseUntil, Date.now() + 2000);
+        reject(new Error("VinBus đang giới hạn tần suất."));
+        return;
+      }
+      try {
+        resolve(decryptVinbus(text));
+      } catch {
+        reject(new Error("Không đọc được lộ trình VinBus."));
+      }
+    };
+
+    const onResponse = (res) => {
+      readBody(res).then((raw) => done(null, raw), done);
+    };
+
+    if (!proxy) {
+      const req = vinbusRequest(target);
+      req.on("timeout", () => req.destroy(new Error("Không kết nối được VinBus.")));
+      req.on("error", () => done(new Error("Không kết nối được VinBus.")));
+      req.on("response", onResponse);
+      req.end();
+      return;
+    }
+
+    const connect = http.request({
+      hostname: proxy.hostname,
+      port: Number(proxy.port) || 80,
+      method: "CONNECT",
+      path: `${target.hostname}:443`,
+      timeout: 25000,
+    });
+    connect.on("timeout", () => connect.destroy(new Error("Không kết nối được VinBus.")));
+    connect.on("error", () => done(new Error("Không kết nối được VinBus.")));
+    connect.on("connect", (res, socket) => {
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        done(new Error("Không kết nối được VinBus."));
+        return;
+      }
+      const req = vinbusRequest(target, socket);
+      req.on("timeout", () => req.destroy(new Error("Không kết nối được VinBus.")));
+      req.on("error", () => done(new Error("Không kết nối được VinBus.")));
+      req.on("response", onResponse);
+      req.end();
+    });
+    connect.end();
   });
 }
 
@@ -1221,7 +1281,8 @@ const server = http.createServer((req, res) => {
 });
 
 if (require.main === module) {
-  server.listen(PORT, "127.0.0.1", () => {
+  const host = process.env.HOST || "0.0.0.0";
+  server.listen(PORT, host, () => {
     const proxy = getProxy();
     console.log(`Bus stop checker: http://127.0.0.1:${PORT}`);
     console.log(proxy ? `Proxy: ${proxy.href}` : "Proxy: direct");
