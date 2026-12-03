@@ -49,6 +49,11 @@ const state = {
   view: "arrivals",
   map: null,
   mapMarkers: null,
+  busMarkers: new Map(),
+  stopMarker: null,
+  routeSignature: "",
+  stopsLayer: null,
+  stopsTimer: null,
   mapFittedFor: "",
   mapRequest: 0,
   mapMs: loadMapInterval(),
@@ -538,6 +543,7 @@ function showView(name) {
       ensureMap();
       loadMap();
       armMapTimer();
+      scheduleAreaStops();
     });
   }
 }
@@ -587,8 +593,119 @@ function ensureMap() {
     maxZoom: 19,
   }).addTo(state.map);
   state.routeLayer = L.layerGroup().addTo(state.map);
+  state.stopsLayer = L.layerGroup().addTo(state.map);
   state.mapMarkers = L.layerGroup().addTo(state.map);
+  state.map.on("moveend", scheduleAreaStops);
   return state.map;
+}
+
+// ---- Điểm dừng trong vùng đang xem (dữ liệu cố định, giữ theo ngày) ----
+const STOPS_MIN_ZOOM = 15;
+const STOPS_MAX_TILES = 16;
+
+function scheduleAreaStops() {
+  clearTimeout(state.stopsTimer);
+  state.stopsTimer = setTimeout(renderAreaStops, 250);
+}
+
+function areaTiles(bounds) {
+  const rows = [Math.floor(bounds.getSouth() * 100), Math.floor(bounds.getNorth() * 100)];
+  const cols = [Math.floor(bounds.getWest() * 100), Math.floor(bounds.getEast() * 100)];
+  const tiles = [];
+  for (let row = rows[0]; row <= rows[1]; row += 1) {
+    for (let col = cols[0]; col <= cols[1]; col += 1) tiles.push(`${row}_${col}`);
+  }
+  return tiles;
+}
+
+async function renderAreaStops() {
+  const map = state.map;
+  if (!map || !state.stopsLayer || state.view !== "map") return;
+  if (map.getZoom() < STOPS_MIN_ZOOM) {
+    state.stopsLayer.clearLayers();
+    state.stopsSignature = "";
+    return;
+  }
+  const bounds = map.getBounds();
+  const tiles = areaTiles(bounds);
+  if (tiles.length > STOPS_MAX_TILES) return;
+  const ticket = (state.stopsTicket = (state.stopsTicket || 0) + 1);
+  const batches = await Promise.all(
+    tiles.map((tile) =>
+      getStatic(`/api/stops-tile?tile=${tile}`)
+        .then((data) => data.stations || [])
+        .catch(() => [])
+    )
+  );
+  if (ticket !== state.stopsTicket) return;
+  const unique = new Map();
+  for (const station of batches.flat()) unique.set(String(station.stationId), station);
+  const padded = bounds.pad(0.1);
+  const groups = BusPlaces.groupPlaces([...unique.values()]).filter((group) =>
+    padded.contains([group.lat, group.lng])
+  );
+  const signature = groups.map((group) => `${group.lat},${group.lng}`).sort().join("|") + `|${stopKey(state.stop)}`;
+  if (signature === state.stopsSignature) return;
+  state.stopsSignature = signature;
+  state.stopsLayer.clearLayers();
+  for (const group of groups) {
+    if (isCurrentStop(group)) continue;
+    const vinbusOnly = group.routes.length && group.routes.every((code) => BusPlaces.isVinbusRoute(code));
+    L.circleMarker([group.lat, group.lng], {
+      radius: 6,
+      color: vinbusOnly ? "#1f7a4d" : "#334155",
+      weight: 2,
+      fillColor: "#ffffff",
+      fillOpacity: 0.95,
+      className: "area-stop",
+    })
+      .bindTooltip(group.name, { direction: "top" })
+      .bindPopup(() => areaStopPopup(group))
+      .addTo(state.stopsLayer);
+  }
+}
+
+function isCurrentStop(group) {
+  const stop = state.stop;
+  if (!stop) return false;
+  if (stop.id && group.places.some((place) => String(place.cityId) === String(stop.id))) return true;
+  const lat = Number(stop.lat);
+  const lng = Number(stop.lng);
+  if (stop.lat == null || !Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  return BusPlaces.metersBetween(lat, lng, group.lat, group.lng) < 10;
+}
+
+function areaStopPopup(group) {
+  const box = document.createElement("div");
+  box.className = "area-stop-popup";
+  const title = document.createElement("strong");
+  title.textContent = group.name;
+  box.append(title);
+  if (group.places.length > 1) {
+    const merged = document.createElement("small");
+    merged.textContent = `Gộp ${group.places.length} điểm: ${group.places.map((place) => place.name).join(" · ")}`;
+    box.append(merged);
+  }
+  const routes = document.createElement("small");
+  routes.textContent = `Tuyến ${group.routes.join(", ") || "—"}`;
+  box.append(routes);
+  const pick = document.createElement("button");
+  pick.type = "button";
+  pick.textContent = "Xem xe tại điểm này";
+  pick.addEventListener("click", () => {
+    state.map.closePopup();
+    selectStop({
+      id: group.id,
+      name: group.name,
+      street: group.address,
+      routes: group.routes,
+      lat: group.lat,
+      lng: group.lng,
+    });
+    showView("map");
+  });
+  box.append(pick);
+  return box;
 }
 
 window.addEventListener("resize", () => {
@@ -613,6 +730,9 @@ function resetMapBuses() {
   state.mapFleet = "";
   state.busStopKey = stopKey(state.stop);
   state.mapFittedFor = "";
+  state.routeSignature = "";
+  state.busMarkers = new Map();
+  state.stopMarker = null;
   if (state.routeLayer) state.routeLayer.clearLayers();
   if (state.mapMarkers) state.mapMarkers.clearLayers();
 }
@@ -826,71 +946,27 @@ function renderMap(data) {
   renderMapFleets(buses);
   const shownBuses = buses.filter((bus) => fleetShown(bus.fleet));
   const shownRoutes = routes.filter((route) => fleetShown(route.fleet));
-  if (!state.routeLayer) state.routeLayer = L.layerGroup().addTo(state.map);
-  state.routeLayer.clearLayers();
-  for (const route of shownRoutes) {
-    if (!Array.isArray(route.points) || route.points.length < 2) continue;
-    const paint = directionPaint(route.direction);
-    L.polyline(route.points, {
-      color: paint.line,
-      weight: 2,
-      opacity: 0.9,
-    })
-      .bindTooltip(`${route.fleet} · ${paint.label}`, { sticky: true })
-      .bindPopup(
-        `<strong>${escapeHtml(route.fleet)}</strong><br>${escapeHtml(route.name || "")}<br>${escapeHtml(paint.label)}`
-      )
-      .addTo(state.routeLayer);
-  }
-  state.mapMarkers.clearLayers();
+  drawRouteLines(shownRoutes);
   const points = [];
   const stopLat = Number(data.lat);
   const stopLng = Number(data.lng);
   if (Number.isFinite(stopLat) && Number.isFinite(stopLng)) {
     points.push([stopLat, stopLng]);
-    L.circleMarker([stopLat, stopLng], {
-      radius: 8,
-      color: "#1f7a4d",
-      weight: 3,
-      fillColor: "#f0b429",
-      fillOpacity: 1,
-    })
-      .bindPopup(`<strong>${escapeHtml(state.stop?.name || "Điểm dừng")}</strong>`)
-      .addTo(state.mapMarkers);
+    drawStopMarker(stopLat, stopLng);
   }
+  const live = new Set();
   for (const bus of shownBuses) {
     if (!Number.isFinite(Number(bus.lat)) || !Number.isFinite(Number(bus.lng))) continue;
     if (Number.isFinite(stopLat) && Number.isFinite(stopLng) && haversine(stopLat, stopLng, Number(bus.lat), Number(bus.lng)) > 30000) continue;
     points.push([bus.lat, bus.lng]);
-    const line = lineForBus(shownRoutes, bus);
-    const along = line ? headingAlong(line.points, Number(bus.lat), Number(bus.lng)) : null;
-    const deg = along == null ? Number(bus.deg) || 0 : along;
-    const paint = directionPaint(bus.direction);
-    const extra = ` dir-${paint.kind}${bus.passed ? " passed" : ""}${bus.stale ? " stale" : ""}`;
-    const marker = busMarker(bus.fleet, deg, extra);
-    const icon = L.divIcon({
-      className: "bus-marker",
-      html: marker.html,
-      iconSize: [marker.boxW, marker.boxH],
-      iconAnchor: [marker.boxW / 2, marker.boxH / 2],
-    });
-    const eta = Number.isFinite(Number(bus.seconds)) ? formatEta(bus.seconds, bus.meters) : "";
-    const where = [
-      bus.passed ? "Đã đi qua điểm" : paint.label,
-      bus.passed && eta === "Đang tới" ? "" : eta,
-      formatDistance(bus.meters),
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    const popup = [
-      `<strong>${escapeHtml(formatPlate(bus.plate))}</strong>`,
-      escapeHtml(bus.name || bus.fleet || ""),
-      escapeHtml(where),
-      bus.stale ? "Vị trí cũ" : "",
-    ]
-      .filter(Boolean)
-      .join("<br>");
-    L.marker([bus.lat, bus.lng], { icon }).bindPopup(popup).addTo(state.mapMarkers);
+    const id = plateKey(bus.plate);
+    live.add(id);
+    drawBusMarker(id, bus, shownRoutes);
+  }
+  for (const [id, entry] of [...state.busMarkers]) {
+    if (live.has(id)) continue;
+    entry.marker.remove();
+    state.busMarkers.delete(id);
   }
   const stale = shownBuses.filter((bus) => bus.stale).length;
   const passed = shownBuses.filter((bus) => bus.passed).length;
@@ -909,12 +985,101 @@ function renderMap(data) {
   } else {
     setMapStatus(`${shownBuses.length} xe${passedNote}${hidden}${kept} · cập nhật ${formatClock(new Date())}`);
   }
-  const plates = shownBuses.map((bus) => plateKey(bus.plate)).sort().join(",");
-  const key = `${stopKey(state.stop)}|${state.mapFleet}|${plates}`;
+  // Chỉ căn khung lần đầu cho mỗi điểm/tuyến; các lần cập nhật sau chỉ dời xe.
+  const key = `${stopKey(state.stop)}|${state.mapFleet}`;
   if (points.length && (data.mapFleet || "") === state.mapFleet && state.mapFittedFor !== key) {
     map.fitBounds(points, { padding: [36, 36], maxZoom: 15 });
     state.mapFittedFor = key;
   }
+}
+
+function drawRouteLines(routes) {
+  const signature = routes
+    .filter((route) => Array.isArray(route.points) && route.points.length > 1)
+    .map((route) => `${route.routeId}|${route.direction}|${route.points.length}`)
+    .sort()
+    .join(",");
+  if (signature === state.routeSignature) return;
+  state.routeSignature = signature;
+  state.routeLayer.clearLayers();
+  for (const route of routes) {
+    if (!Array.isArray(route.points) || route.points.length < 2) continue;
+    const paint = directionPaint(route.direction);
+    L.polyline(route.points, {
+      color: paint.line,
+      weight: 2,
+      opacity: 0.9,
+    })
+      .bindTooltip(`${route.fleet} · ${paint.label}`, { sticky: true })
+      .bindPopup(
+        `<strong>${escapeHtml(route.fleet)}</strong><br>${escapeHtml(route.name || "")}<br>${escapeHtml(paint.label)}`
+      )
+      .addTo(state.routeLayer);
+  }
+}
+
+function drawStopMarker(lat, lng) {
+  const popup = `<strong>${escapeHtml(state.stop?.name || "Điểm dừng")}</strong>`;
+  if (state.stopMarker) {
+    state.stopMarker.setLatLng([lat, lng]).setPopupContent(popup);
+    return;
+  }
+  state.stopMarker = L.circleMarker([lat, lng], {
+    radius: 8,
+    color: "#1f7a4d",
+    weight: 3,
+    fillColor: "#f0b429",
+    fillOpacity: 1,
+  })
+    .bindPopup(popup)
+    .addTo(state.mapMarkers);
+}
+
+function drawBusMarker(id, bus, routes) {
+  const line = lineForBus(routes, bus);
+  const along = line ? headingAlong(line.points, Number(bus.lat), Number(bus.lng)) : null;
+  const deg = along == null ? Number(bus.deg) || 0 : along;
+  const paint = directionPaint(bus.direction);
+  const extra = ` dir-${paint.kind}${bus.passed ? " passed" : ""}${bus.stale ? " stale" : ""}`;
+  const look = busMarker(bus.fleet, deg, extra);
+  const eta = Number.isFinite(Number(bus.seconds)) ? formatEta(bus.seconds, bus.meters) : "";
+  const where = [
+    bus.passed ? "Đã đi qua điểm" : paint.label,
+    bus.passed && eta === "Đang tới" ? "" : eta,
+    formatDistance(bus.meters),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const popup = [
+    `<strong>${escapeHtml(formatPlate(bus.plate))}</strong>`,
+    escapeHtml(bus.name || bus.fleet || ""),
+    escapeHtml(where),
+    bus.stale ? "Vị trí cũ" : "",
+  ]
+    .filter(Boolean)
+    .join("<br>");
+  const latLng = [Number(bus.lat), Number(bus.lng)];
+  const entry = state.busMarkers.get(id);
+  if (entry) {
+    entry.marker.setLatLng(latLng);
+    if (entry.html !== look.html) {
+      entry.marker.setIcon(busIcon(look));
+      entry.html = look.html;
+    }
+    entry.marker.setPopupContent(popup);
+    return;
+  }
+  const marker = L.marker(latLng, { icon: busIcon(look) }).bindPopup(popup).addTo(state.mapMarkers);
+  state.busMarkers.set(id, { marker, html: look.html });
+}
+
+function busIcon(look) {
+  return L.divIcon({
+    className: "bus-marker",
+    html: look.html,
+    iconSize: [look.boxW, look.boxH],
+    iconAnchor: [look.boxW / 2, look.boxH / 2],
+  });
 }
 
 async function loadMap() {

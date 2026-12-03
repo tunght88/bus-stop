@@ -564,6 +564,28 @@ button {
   border: 0;
 }
 
+.area-stop-popup {
+  display: grid;
+  gap: 4px;
+  max-width: 220px;
+}
+
+.area-stop-popup small {
+  color: var(--muted);
+}
+
+.area-stop-popup button {
+  margin-top: 4px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--ink);
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
 .bus-pin {
   position: relative;
 }
