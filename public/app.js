@@ -122,6 +122,97 @@ async function getJson(url) {
   return data;
 }
 
+// Dữ liệu cố định (lộ trình, điểm gộp, tuyến) giữ trong trình duyệt tới hết ngày.
+const STATIC_PREFIX = "bus-static:";
+const staticMemory = new Map();
+const staticInflight = new Map();
+
+function localDay() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+function pruneStatic(all = false) {
+  const day = localDay();
+  for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+    const key = localStorage.key(index);
+    if (!key || !key.startsWith(STATIC_PREFIX)) continue;
+    if (all) {
+      localStorage.removeItem(key);
+      continue;
+    }
+    try {
+      if (JSON.parse(localStorage.getItem(key)).day !== day) localStorage.removeItem(key);
+    } catch {
+      localStorage.removeItem(key);
+    }
+  }
+}
+
+function saveStatic(key, entry) {
+  const text = JSON.stringify(entry);
+  try {
+    localStorage.setItem(key, text);
+  } catch {
+    try {
+      pruneStatic(true);
+      localStorage.setItem(key, text);
+    } catch {
+      // Hết chỗ: chỉ giữ trong bộ nhớ của trang.
+    }
+  }
+}
+
+function peekStatic(url) {
+  const key = STATIC_PREFIX + url;
+  const day = localDay();
+  const memo = staticMemory.get(key);
+  if (memo && memo.day === day) return memo.data;
+  try {
+    const entry = JSON.parse(localStorage.getItem(key) || "null");
+    if (entry && entry.day === day) {
+      staticMemory.set(key, entry);
+      return entry.data;
+    }
+  } catch {
+    // Bỏ qua bản lưu hỏng.
+  }
+  return undefined;
+}
+
+function getStatic(url) {
+  const cached = peekStatic(url);
+  if (cached !== undefined) return Promise.resolve(cached);
+  const key = STATIC_PREFIX + url;
+  if (staticInflight.has(key)) return staticInflight.get(key);
+  const day = localDay();
+  const job = getJson(url)
+    .then((data) => {
+      const entry = { day, data };
+      staticMemory.set(key, entry);
+      saveStatic(key, entry);
+      return data;
+    })
+    .finally(() => staticInflight.delete(key));
+  staticInflight.set(key, job);
+  return job;
+}
+
+function stopParams(stop) {
+  const params = new URLSearchParams();
+  if (stop?.id) params.set("stationId", stop.id);
+  const hasPoint =
+    stop?.lat != null && stop?.lng != null && Number.isFinite(Number(stop.lat)) && Number.isFinite(Number(stop.lng));
+  if (hasPoint) {
+    params.set("lat", stop.lat);
+    params.set("lng", stop.lng);
+  }
+  return params;
+}
+
+pruneStatic();
+
 function renderStops(stops) {
   stopList.innerHTML = "";
   if (!stops.length) {
@@ -354,24 +445,32 @@ function mergeRoutes(extra) {
   renderRoutes();
 }
 
+async function loadPlaces() {
+  const stop = state.stop;
+  const params = stopParams(stop);
+  if (!params.has("lat")) return;
+  try {
+    const info = await getStatic(`/api/places?${params.toString()}`);
+    if (state.stop !== stop) return;
+    renderPlaces(info.places);
+    mergeRoutes(info.routes);
+  } catch {
+    // Không có điểm gộp thì vẫn xem xe theo mã điểm.
+  }
+}
+
 async function loadArrivals() {
   if (!state.stop || state.loading) return;
   state.loading = true;
   setStatus("Đang cập nhật…");
   try {
-    const params = new URLSearchParams();
-    if (state.stop.id) params.set("stationId", state.stop.id);
-    if (Number.isFinite(Number(state.stop.lat)) && Number.isFinite(Number(state.stop.lng))) {
-      params.set("lat", state.stop.lat);
-      params.set("lng", state.stop.lng);
-    }
+    await loadPlaces();
+    const params = stopParams(state.stop);
     if (state.stop.routes?.length) params.set("routes", state.stop.routes.slice(0, 30).join(","));
     const data = await getJson(`/api/arrivals?${params.toString()}`);
     if (data.success === false) {
       throw new Error(data.msg || "timbus.vn từ chối yêu cầu.");
     }
-    renderPlaces(data.places);
-    mergeRoutes(data.routes);
     state.buses = parseBuses(data);
     state.depot = parseBuses({ dt: data.depot });
     renderBuses();
@@ -525,12 +624,39 @@ function directionPaint(direction) {
   return { kind: "go", line: "#1d4ed8", label: "Lộ trình đi" };
 }
 
+const shapePending = new Set();
+
+function shapeUrl(routeId) {
+  return `/api/route-shape?routeId=${encodeURIComponent(routeId)}`;
+}
+
+// Hình lộ trình lấy riêng, giữ trong ngày; tải xong thì vẽ lại bản đồ.
+function routeShapePoints(routeId, direction) {
+  const shape = peekStatic(shapeUrl(routeId));
+  if (shape) {
+    const side = (shape.directions || []).find((item) => Number(item.direction) === Number(direction));
+    return side?.points || [];
+  }
+  const id = String(routeId);
+  if (!shapePending.has(id)) {
+    shapePending.add(id);
+    getStatic(shapeUrl(routeId))
+      .then(() => {
+        if (state.mapData && state.view === "map") renderMap(state.mapData);
+      })
+      .catch(() => {})
+      .finally(() => shapePending.delete(id));
+  }
+  return null;
+}
+
 function mergeRouteLines(data) {
   const seen = new Set();
   for (const route of data.routes || []) {
     const key = `${route.routeId}|${route.direction}`;
     seen.add(key);
-    if (Array.isArray(route.points) && route.points.length > 1) state.routeLines.set(key, route);
+    const points = routeShapePoints(route.routeId, route.direction);
+    if (points && points.length > 1) state.routeLines.set(key, { ...route, points });
   }
   if (!data.keepAll) {
     for (const key of [...state.routeLines.keys()]) {
@@ -800,12 +926,7 @@ async function loadMap() {
   if (state.busStopKey !== currentKey) resetMapBuses();
   const ticket = ++state.mapRequest;
   state.mapLoading = true;
-  const params = new URLSearchParams();
-  if (state.stop.id) params.set("stationId", state.stop.id);
-  if (Number.isFinite(Number(state.stop.lat)) && Number.isFinite(Number(state.stop.lng))) {
-    params.set("lat", state.stop.lat);
-    params.set("lng", state.stop.lng);
-  }
+  const params = stopParams(state.stop);
   if (state.mapFleet) params.set("fleet", state.mapFleet);
   if (!params.has("stationId") && !params.has("lat")) {
     state.mapLoading = false;
@@ -1203,12 +1324,15 @@ async function loadVinbus(code) {
   pathStatus.textContent = "";
   pathStatus.classList.remove("error");
   try {
-    const params = new URLSearchParams({ code: query });
-    if (Number.isFinite(Number(state.stop?.lat)) && Number.isFinite(Number(state.stop?.lng))) {
-      params.set("lat", state.stop.lat);
-      params.set("lng", state.stop.lng);
-    }
-    const route = await getJson(`/api/vinbus?${params.toString()}`);
+    const live = stopParams(state.stop);
+    live.delete("stationId");
+    live.set("code", query);
+    const [info, moving] = await Promise.all([
+      getStatic(`/api/vinbus/route?code=${encodeURIComponent(query)}`),
+      getJson(`/api/vinbus/vehicles?${live.toString()}`),
+    ]);
+    if (state.vinbusCode !== query) return;
+    const route = { ...info, vehicles: moving.vehicles || [] };
     state.vinbus = route;
     let chosen = route.directions[0];
     let chosenMeters = Infinity;
@@ -1251,7 +1375,7 @@ async function boot() {
     routes: [],
   };
   try {
-    const data = await getJson(`/api/stops?q=${encodeURIComponent("Vincom Tower")}`);
+    const data = await getStatic(`/api/stops?q=${encodeURIComponent("Vincom Tower")}`);
     const match = parseStops(data).find((stop) => stop.id === "36");
     selectStop(match || fallback);
   } catch {

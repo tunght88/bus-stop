@@ -252,14 +252,36 @@ function vinbusFetch(pathname) {
   });
 }
 
-let hanoiRoutes;
+function vnDay() {
+  return new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
+}
 
-async function hanoiRouteList() {
-  if (hanoiRoutes) return hanoiRoutes;
-  const rows = await vinbusGet(`/client/route/list?regionCode=${VINBUS_REGION}`);
-  if (!Array.isArray(rows)) throw new Error("Danh sách tuyến VinBus không hợp lệ.");
-  hanoiRoutes = rows;
-  return rows;
+// Dữ liệu cố định (tuyến, lộ trình, điểm gộp) giữ trong ngày, sang ngày mới thì hỏi lại.
+function daily(store, key, load) {
+  const day = vnDay();
+  const hit = store.get(key);
+  if (hit && hit.day === day) return hit.value;
+  const value = Promise.resolve().then(load);
+  store.set(key, { day, value });
+  value.catch(() => {
+    if (store.get(key)?.value === value) store.delete(key);
+  });
+  return value;
+}
+
+const routeListCache = new Map();
+
+function hanoiRouteList() {
+  return daily(routeListCache, VINBUS_REGION, async () => {
+    const rows = await vinbusGet(`/client/route/list?regionCode=${VINBUS_REGION}`);
+    if (!Array.isArray(rows)) throw new Error("Danh sách tuyến VinBus không hợp lệ.");
+    return rows;
+  });
+}
+
+async function findVinbusRoute(code) {
+  const rows = await hanoiRouteList();
+  return rows.find((row) => String(row.routeNo || "").toUpperCase() === code.toUpperCase()) || null;
 }
 
 const MERGE_METERS = 70;
@@ -381,6 +403,14 @@ function clusterPlaces(places, stationId) {
   const anchor =
     places.find((place) => place.cityId && String(place.cityId) === String(stationId)) || places[0];
   return places.filter((place) => samePlace(anchor, place));
+}
+
+const placesCache = new Map();
+
+function stopPlaces(stationId, lat, lng) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return Promise.resolve([]);
+  const key = `${stationId || ""}|${lat.toFixed(5)}|${lng.toFixed(5)}`;
+  return daily(placesCache, key, async () => clusterPlaces(await nearbyPlaces(lat, lng), stationId));
 }
 
 async function timbusArrivals(stationId) {
@@ -686,13 +716,11 @@ function plateKey(plate) {
 async function mapBuses(stationId, lat, lng, fleet) {
   let places = [];
   let nearbyFailed = false;
-  if (Number.isFinite(lat) && Number.isFinite(lng)) {
-    try {
-      places = clusterPlaces(await nearbyPlaces(lat, lng), stationId);
-    } catch {
-      nearbyFailed = true;
-      places = [];
-    }
+  try {
+    places = await stopPlaces(stationId, lat, lng);
+  } catch {
+    nearbyFailed = true;
+    places = [];
   }
   const stationIds = [
     ...new Set(places.map((place) => place.stationId).filter(Boolean).map(String)),
@@ -875,7 +903,7 @@ async function mapBuses(stationId, lat, lng, fleet) {
     lng: Number.isFinite(lng) ? lng : places[0]?.lng ?? null,
     total: Math.max(capped, shown.length),
     buses: shown,
-    routes: await routeLines(lineItems),
+    routes: routeRefs(lineItems),
     missed,
     failedStations,
     keepAll: nearbyFailed,
@@ -891,8 +919,7 @@ function nudgeStop(lat, lng, index) {
 }
 
 async function fleetBusesOnRoute(code, lat, lng) {
-  const rows = await hanoiRouteList();
-  const match = rows.find((row) => String(row.routeNo || "").toUpperCase() === code.toUpperCase());
+  const match = await findVinbusRoute(code);
   if (!match) return { vehicles: [], stops: new Map() };
   const detail = await routeGeometry(match.routeId);
   const vehicles = await routeVehicles(detail, code, lat, lng);
@@ -928,10 +955,9 @@ async function timbusSearchJson(body) {
   }
 }
 
-async function timbusFleet(code) {
+function timbusFleet(code) {
   const key = code.toUpperCase();
-  if (timbusFleets.has(key)) return timbusFleets.get(key);
-  const job = (async () => {
+  return daily(timbusFleets, key, async () => {
     const found = await timbusSearchJson(`act=searchfull&typ=1&key=${encodeURIComponent(code)}`);
     const rows = Array.isArray(found?.dt?.Data) ? found.dt.Data : [];
     const match = rows.find(
@@ -948,14 +974,7 @@ async function timbusFleet(code) {
         lng: Number(stop.Geo?.Lng),
       }));
     return { code: key, go: stations(detail.dt.Go), re: stations(detail.dt.Re) };
-  })();
-  timbusFleets.set(key, job);
-  try {
-    return await job;
-  } catch (error) {
-    timbusFleets.delete(key);
-    throw error;
-  }
+  });
 }
 
 function terminalName(name) {
@@ -1003,14 +1022,7 @@ async function depotBuses(code, cityIds, lat, lng) {
 }
 
 async function mergedArrivals(stationId, lat, lng, extraRoutes = []) {
-  let places = [];
-  if (Number.isFinite(lat) && Number.isFinite(lng)) {
-    try {
-      places = clusterPlaces(await nearbyPlaces(lat, lng), stationId);
-    } catch {
-      places = [];
-    }
-  }
+  const places = await stopPlaces(stationId, lat, lng).catch(() => []);
   const cityIds = new Set();
   if (/^\d+$/.test(stationId)) cityIds.add(stationId);
   for (const place of places) {
@@ -1037,8 +1049,6 @@ async function mergedArrivals(stationId, lat, lng, extraRoutes = []) {
     .sort((a, b) => Number(a.TimeRemained) - Number(b.TimeRemained));
   return {
     success: true,
-    places,
-    routes,
     dt,
     depot,
   };
@@ -1079,22 +1089,24 @@ function directionLine(detail, direction) {
   return line;
 }
 
-async function routeGeometry(routeId) {
-  if (routeDetails.has(routeId)) return routeDetails.get(routeId);
-  const detail = await vinbusGet(
-    `/client/route/detail?routeId=${routeId}&regionCode=${VINBUS_REGION}`
-  );
-  routeDetails.set(routeId, detail);
-  return detail;
+function routeGeometry(routeId) {
+  return daily(routeDetails, String(routeId), async () => {
+    const detail = await vinbusGet(
+      `/client/route/detail?routeId=${encodeURIComponent(routeId)}&regionCode=${VINBUS_REGION}`
+    );
+    if (!detail || typeof detail !== "object") throw new Error("Không đọc được lộ trình VinBus.");
+    return detail;
+  });
 }
 
-async function routeLines(buses) {
-  const jobs = new Map();
+// Chỉ trả khóa lộ trình; trình duyệt tự lấy hình lộ trình qua /api/route-shape và giữ trong ngày.
+function routeRefs(buses) {
+  const refs = new Map();
   for (const bus of buses) {
     if (bus.routeId == null || bus.routeId === "") continue;
     const key = `${bus.routeId}|${bus.direction}`;
-    if (!jobs.has(key)) {
-      jobs.set(key, {
+    if (!refs.has(key)) {
+      refs.set(key, {
         routeId: bus.routeId,
         direction: bus.direction,
         fleet: bus.fleet,
@@ -1102,30 +1114,20 @@ async function routeLines(buses) {
       });
     }
   }
-  const byRoute = new Map();
-  for (const job of jobs.values()) {
-    if (!byRoute.has(job.routeId)) byRoute.set(job.routeId, []);
-    byRoute.get(job.routeId).push(job);
-  }
-  const details = await pooled([...byRoute.keys()], 4, (routeId) =>
-    routeGeometry(routeId).catch(() => null)
-  );
-  const routes = [];
-  [...byRoute.keys()].forEach((routeId, index) => {
-    const detail = details[index];
-    for (const job of byRoute.get(routeId)) {
-      const points = detail ? directionLine(detail, job.direction) : [];
-      routes.push({
-        routeId: job.routeId,
-        fleet: job.fleet,
-        name: detail?.routeName || job.name,
-        direction: job.direction,
-        points: points.length > 1 ? points : [],
-        missing: points.length < 2,
-      });
-    }
-  });
-  return routes;
+  return [...refs.values()];
+}
+
+async function routeShape(routeId) {
+  const detail = await routeGeometry(routeId);
+  return {
+    routeId,
+    code: detail.routeNo || "",
+    name: detail.routeName || "",
+    directions: [0, 1].map((direction) => {
+      const points = directionLine(detail, direction);
+      return { direction, points: points.length > 1 ? points : [] };
+    }),
+  };
 }
 
 function directionStops(stations, direction) {
@@ -1141,17 +1143,10 @@ function directionStops(stations, direction) {
     }));
 }
 
-async function vinbusRoute(code, lat, lng) {
-  const rows = await hanoiRouteList();
-  const match = rows.find((row) => String(row.routeNo || "").toUpperCase() === code);
+async function vinbusRouteInfo(code) {
+  const match = await findVinbusRoute(code);
   if (!match) return null;
-  let detail = routeDetails.get(match.routeId);
-  if (!detail) {
-    detail = await vinbusGet(
-      `/client/route/detail?routeId=${match.routeId}&regionCode=${VINBUS_REGION}`
-    );
-    routeDetails.set(match.routeId, detail);
-  }
+  const detail = await routeGeometry(match.routeId);
   const stations = Array.isArray(detail.stations) ? detail.stations : [];
   const directions = [0, 1]
     .map((id) => {
@@ -1162,24 +1157,65 @@ async function vinbusRoute(code, lat, lng) {
       return { id, title: `${from} → ${to}`, stops };
     })
     .filter(Boolean);
-  const vehicles = await routeVehicles(detail, code, lat, lng);
   return {
+    routeId: match.routeId,
     code: detail.routeNo || code,
     name: detail.routeName || match.routeName || code,
     operationTime: detail.operationTime || "",
     headway: detail.headway ?? null,
     directions,
-    vehicles,
   };
 }
 
-function sendJson(res, status, payload) {
+async function vinbusVehicles(code, lat, lng) {
+  const match = await findVinbusRoute(code);
+  if (!match) return null;
+  const detail = await routeGeometry(match.routeId);
+  return { code, vehicles: await routeVehicles(detail, code, lat, lng) };
+}
+
+function sendJson(res, status, payload, cache = "no-store") {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store",
+    "Cache-Control": status === 200 ? cache : "no-store",
   });
   res.end(body);
+}
+
+const STATIC_CACHE = "public, max-age=3600";
+
+function readPoint(reqUrl) {
+  const num = (name) => {
+    const raw = reqUrl.searchParams.get(name);
+    return raw == null || raw.trim() === "" ? NaN : Number(raw);
+  };
+  return { lat: num("lat"), lng: num("lng") };
+}
+
+// stationId và/hoặc tọa độ của điểm dừng; trả null nếu đã báo lỗi.
+function readStop(reqUrl, res) {
+  const { stationId } = readQuery(reqUrl);
+  const { lat, lng } = readPoint(reqUrl);
+  const hasPoint = Number.isFinite(lat) && Number.isFinite(lng);
+  if (!hasPoint && !/^\d+$/.test(stationId)) {
+    sendJson(res, 400, { error: "Cần mã điểm dừng hoặc tọa độ." });
+    return null;
+  }
+  if (stationId && !/^\d+$/.test(stationId)) {
+    sendJson(res, 400, { error: "Mã điểm dừng không hợp lệ." });
+    return null;
+  }
+  return { stationId, lat, lng };
+}
+
+function readCode(reqUrl, res) {
+  const code = (reqUrl.searchParams.get("code") || "").trim().toUpperCase();
+  if (!/^[A-Z0-9]{2,10}$/.test(code)) {
+    sendJson(res, 400, { error: "Mã tuyến VinBus không hợp lệ." });
+    return null;
+  }
+  return code;
 }
 
 function readQuery(reqUrl) {
@@ -1255,19 +1291,56 @@ async function searchStops(query) {
 
 async function handleApi(req, res, reqUrl) {
   try {
+    // ---- Dữ liệu cố định: trình duyệt giữ trong ngày ----
+    if (reqUrl.pathname === "/api/places") {
+      const stop = readStop(reqUrl, res);
+      if (!stop) return;
+      const places = await stopPlaces(stop.stationId, stop.lat, stop.lng);
+      const routes = [...new Set(places.flatMap((place) => place.routes))];
+      sendJson(res, 200, { places, routes }, STATIC_CACHE);
+      return;
+    }
+
+    if (reqUrl.pathname === "/api/route-shape") {
+      const routeId = (reqUrl.searchParams.get("routeId") || "").trim();
+      if (!/^[\w-]{1,40}$/.test(routeId)) {
+        sendJson(res, 400, { error: "Mã lộ trình không hợp lệ." });
+        return;
+      }
+      sendJson(res, 200, await routeShape(routeId), STATIC_CACHE);
+      return;
+    }
+
+    if (reqUrl.pathname === "/api/vinbus/route") {
+      const code = readCode(reqUrl, res);
+      if (!code) return;
+      const route = await vinbusRouteInfo(code);
+      if (!route) {
+        sendJson(res, 404, { error: `Không có lộ trình VinBus cho tuyến ${code}.` });
+        return;
+      }
+      sendJson(res, 200, route, STATIC_CACHE);
+      return;
+    }
+
+    // ---- Dữ liệu sống: vị trí, thời gian xe ----
+    if (reqUrl.pathname === "/api/vinbus/vehicles") {
+      const code = readCode(reqUrl, res);
+      if (!code) return;
+      const { lat, lng } = readPoint(reqUrl);
+      const data = await vinbusVehicles(code, lat, lng);
+      if (!data) {
+        sendJson(res, 404, { error: `Không có lộ trình VinBus cho tuyến ${code}.` });
+        return;
+      }
+      sendJson(res, 200, data);
+      return;
+    }
+
     if (reqUrl.pathname === "/api/arrivals") {
-      const { stationId } = readQuery(reqUrl);
-      const lat = Number(reqUrl.searchParams.get("lat"));
-      const lng = Number(reqUrl.searchParams.get("lng"));
-      const hasPoint = Number.isFinite(lat) && Number.isFinite(lng);
-      if (!hasPoint && !/^\d+$/.test(stationId)) {
-        sendJson(res, 400, { error: "Cần mã điểm dừng hoặc tọa độ." });
-        return;
-      }
-      if (stationId && !/^\d+$/.test(stationId)) {
-        sendJson(res, 400, { error: "Mã điểm dừng không hợp lệ." });
-        return;
-      }
+      const stop = readStop(reqUrl, res);
+      if (!stop) return;
+      const { stationId, lat, lng } = stop;
       const extraRoutes = String(reqUrl.searchParams.get("routes") || "")
         .split(",")
         .map((code) => code.trim().toUpperCase())
@@ -1279,18 +1352,9 @@ async function handleApi(req, res, reqUrl) {
     }
 
     if (reqUrl.pathname === "/api/map") {
-      const { stationId } = readQuery(reqUrl);
-      const lat = Number(reqUrl.searchParams.get("lat"));
-      const lng = Number(reqUrl.searchParams.get("lng"));
-      const hasPoint = Number.isFinite(lat) && Number.isFinite(lng);
-      if (!hasPoint && !/^\d+$/.test(stationId)) {
-        sendJson(res, 400, { error: "Cần mã điểm dừng hoặc tọa độ." });
-        return;
-      }
-      if (stationId && !/^\d+$/.test(stationId)) {
-        sendJson(res, 400, { error: "Mã điểm dừng không hợp lệ." });
-        return;
-      }
+      const stop = readStop(reqUrl, res);
+      if (!stop) return;
+      const { stationId, lat, lng } = stop;
       const fleet = String(reqUrl.searchParams.get("fleet") || "").trim().toUpperCase();
       const selected = /^[A-Z0-9]{2,10}$/.test(fleet) ? fleet : "";
       const data = await mapBuses(stationId, lat, lng, selected);
@@ -1310,23 +1374,6 @@ async function handleApi(req, res, reqUrl) {
       }
       const data = await searchStops(q);
       sendJson(res, 200, data);
-      return;
-    }
-
-    if (reqUrl.pathname === "/api/vinbus") {
-      const code = (reqUrl.searchParams.get("code") || "").trim().toUpperCase();
-      if (!/^[A-Z0-9]{2,10}$/.test(code)) {
-        sendJson(res, 400, { error: "Mã tuyến VinBus không hợp lệ." });
-        return;
-      }
-      const lat = Number(reqUrl.searchParams.get("lat"));
-      const lng = Number(reqUrl.searchParams.get("lng"));
-      const route = await vinbusRoute(code, lat, lng);
-      if (!route) {
-        sendJson(res, 404, { error: `Không có lộ trình VinBus cho tuyến ${code}.` });
-        return;
-      }
-      sendJson(res, 200, route);
       return;
     }
 
