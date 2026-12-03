@@ -775,19 +775,6 @@ async function mapBuses(stationId, lat, lng, fleet) {
       stale: false,
     });
   });
-  if (fleetKey) {
-    for (const item of nearest) {
-      if (String(item.fleet).toUpperCase() === fleetKey) continue;
-      missed.push({
-        plate: item.busId,
-        fleet: item.fleet,
-        name: item.name,
-        stationId: item.stationId,
-        routeId: item.routeId,
-        direction: item.direction,
-      });
-    }
-  }
   const unique = new Map();
   for (const bus of buses) {
     const key = plateKey(bus.plate);
