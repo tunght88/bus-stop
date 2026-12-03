@@ -459,6 +459,25 @@ button {
   color: var(--muted);
 }
 
+.depot {
+  display: grid;
+  gap: 10px;
+}
+
+.depot-title {
+  margin: 4px 8px 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.depot .fleet {
+  opacity: 0.85;
+  border-style: dashed;
+}
+
 .path-panel {
   padding: 16px;
 }

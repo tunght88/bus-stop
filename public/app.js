@@ -39,6 +39,7 @@ const MAP_INTERVALS = [1000, 3000, 5000, 10000, 15000];
 const state = {
   stop: null,
   buses: [],
+  depot: [],
   routeFilter: "",
   vinbus: null,
   vinbusCode: "",
@@ -258,8 +259,8 @@ function groupByFleet(buses) {
     .sort((a, b) => Number(a[0].seconds) - Number(b[0].seconds));
 }
 
-function renderGroupedBuses(target, buses) {
-  target.innerHTML = "";
+function renderGroupedBuses(target, buses, append = false) {
+  if (!append) target.innerHTML = "";
   for (const items of groupByFleet(buses)) {
     const first = items[0];
     const group = document.createElement("section");
@@ -304,6 +305,17 @@ function renderBuses() {
       ? `Không có xe tuyến ${state.routeFilter} sắp tới.`
       : "Chưa có xe nào sắp tới điểm này.";
     busesEl.append(empty);
+    const depot = state.depot.filter((bus) => !state.routeFilter || bus.fleet === state.routeFilter);
+    if (depot.length) {
+      const block = document.createElement("section");
+      block.className = "depot";
+      const title = document.createElement("h3");
+      title.className = "depot-title";
+      title.textContent = "Xe sắp về bến — quay đầu sẽ chạy qua điểm này";
+      block.append(title);
+      renderGroupedBuses(block, depot, true);
+      busesEl.append(block);
+    }
     return;
   }
   renderGroupedBuses(busesEl, buses);
@@ -353,6 +365,7 @@ async function loadArrivals() {
       params.set("lat", state.stop.lat);
       params.set("lng", state.stop.lng);
     }
+    if (state.stop.routes?.length) params.set("routes", state.stop.routes.slice(0, 30).join(","));
     const data = await getJson(`/api/arrivals?${params.toString()}`);
     if (data.success === false) {
       throw new Error(data.msg || "timbus.vn từ chối yêu cầu.");
@@ -360,10 +373,14 @@ async function loadArrivals() {
     renderPlaces(data.places);
     mergeRoutes(data.routes);
     state.buses = parseBuses(data);
+    state.depot = parseBuses({ dt: data.depot });
     renderBuses();
-    const shown = state.buses.filter((bus) => !state.routeFilter || bus.fleet === state.routeFilter).length;
+    const inFilter = (bus) => !state.routeFilter || bus.fleet === state.routeFilter;
+    const shown = state.buses.filter(inFilter).length;
     const count = state.routeFilter ? `${shown}/${state.buses.length} xe` : `${state.buses.length} xe`;
-    setStatus(`${count} · cập nhật ${formatClock(new Date())}`);
+    const depotCount = shown ? 0 : state.depot.filter(inFilter).length;
+    const depotText = depotCount ? ` · ${depotCount} xe sắp về bến` : "";
+    setStatus(`${count}${depotText} · cập nhật ${formatClock(new Date())}`);
   } catch (error) {
     setStatus(error.message, true);
   } finally {
@@ -933,6 +950,7 @@ function selectStop(stop) {
   state.stop = stop;
   state.routeFilter = "";
   state.buses = [];
+  state.depot = [];
   showView("arrivals");
   if (changed) {
     busesEl.replaceChildren();

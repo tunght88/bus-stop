@@ -919,7 +919,103 @@ async function fleetBusesOnRoute(code, lat, lng) {
   return { vehicles, stops };
 }
 
-async function mergedArrivals(stationId, lat, lng) {
+const partCache = new Map();
+
+async function cachedTimbusArrivals(stationId) {
+  const key = String(stationId);
+  const hit = partCache.get(key);
+  if (hit && Date.now() - hit.at < ESTIMATE_TTL) return hit.rows;
+  const rows = await timbusArrivals(key);
+  partCache.set(key, { at: Date.now(), rows });
+  return rows;
+}
+
+const timbusFleets = new Map();
+
+async function timbusSearchJson(body) {
+  const upstream = await timbusPost("/Engine/Business/Search/action.ashx", body);
+  try {
+    return JSON.parse(upstream.text);
+  } catch {
+    throw new Error("Không đọc được dữ liệu tuyến timbus.vn.");
+  }
+}
+
+async function timbusFleet(code) {
+  const key = code.toUpperCase();
+  if (timbusFleets.has(key)) return timbusFleets.get(key);
+  const job = (async () => {
+    const found = await timbusSearchJson(`act=searchfull&typ=1&key=${encodeURIComponent(code)}`);
+    const rows = Array.isArray(found?.dt?.Data) ? found.dt.Data : [];
+    const match = rows.find(
+      (row) => row.ObjectType === 1 && String(row.FleedCode || "").toUpperCase() === key
+    );
+    if (!match) return null;
+    const detail = await timbusSearchJson(`act=fleetdetail&fid=${Number(match.ObjectID)}`);
+    if (!detail?.st || !detail.dt) return null;
+    const stations = (side) =>
+      (Array.isArray(side?.Station) ? side.Station : []).map((stop) => ({
+        id: String(stop.ObjectID),
+        name: String(stop.Name || ""),
+        lat: Number(stop.Geo?.Lat),
+        lng: Number(stop.Geo?.Lng),
+      }));
+    return { code: key, go: stations(detail.dt.Go), re: stations(detail.dt.Re) };
+  })();
+  timbusFleets.set(key, job);
+  try {
+    return await job;
+  } catch (error) {
+    timbusFleets.delete(key);
+    throw error;
+  }
+}
+
+function terminalName(name) {
+  return String(name || "")
+    .normalize("NFC")
+    .replace(/^\([A-Z]\)\s*/i, "")
+    .replace(/\s*[-–]\s*Tuy\S*\s+[A-Z0-9]+\s*$/iu, "")
+    .trim();
+}
+
+function sideContains(stops, cityIds, lat, lng) {
+  if (stops.some((stop) => cityIds.has(stop.id))) return true;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  return stops.some((stop) => metersBetween(lat, lng, stop.lat, stop.lng) <= 120);
+}
+
+async function depotBuses(code, cityIds, lat, lng) {
+  const fleet = await timbusFleet(code);
+  if (!fleet) return [];
+  const sides = [fleet.go, fleet.re].filter((stops) => stops.length);
+  let chosen = sides.filter((stops) => sideContains(stops, cityIds, lat, lng));
+  if (!chosen.length) chosen = sides;
+  const terminals = [...new Map(chosen.map((stops) => [stops[0].id, stops[0]])).values()];
+  const kept = new Map();
+  for (const terminal of terminals) {
+    const rows = await cachedTimbusArrivals(terminal.id).catch(() => []);
+    for (const row of rows) {
+      if (String(row.Fleet || "").toUpperCase() !== fleet.code) continue;
+      const plate = plateKey(row.BienKiemSoat);
+      if (!plate || scheduledPlate(row.BienKiemSoat)) continue;
+      const seconds = Number(row.TimeRemained);
+      const previous = kept.get(plate);
+      if (previous && Number(previous.TimeRemained) <= seconds) continue;
+      kept.set(plate, {
+        BienKiemSoat: row.BienKiemSoat,
+        Fleet: String(row.Fleet),
+        FleetCode: `Về bến ${terminalName(terminal.name)}`,
+        PartRemained: row.PartRemained,
+        TimeRemained: row.TimeRemained,
+        depot: true,
+      });
+    }
+  }
+  return [...kept.values()];
+}
+
+async function mergedArrivals(stationId, lat, lng, extraRoutes = []) {
   let places = [];
   if (Number.isFinite(lat) && Number.isFinite(lng)) {
     try {
@@ -941,11 +1037,23 @@ async function mergedArrivals(stationId, lat, lng) {
     ...estimateIds.map((id) => vinbusArrivals(id).catch(() => [])),
   ]);
   const routes = [...new Set(places.flatMap((place) => place.routes))];
+  const dt = dedupeBuses(batches.flat());
+  const served = new Set(dt.map((bus) => String(bus.Fleet || "").toUpperCase()));
+  const idle = [
+    ...new Set([...routes, ...extraRoutes].map((code) => String(code).toUpperCase())),
+  ].filter((code) => code && !served.has(code));
+  const depotBatches = await pooled(idle, 4, (code) =>
+    depotBuses(code, cityIds, lat, lng).catch(() => [])
+  );
+  const depot = depotBatches
+    .flat()
+    .sort((a, b) => Number(a.TimeRemained) - Number(b.TimeRemained));
   return {
     success: true,
     places,
     routes,
-    dt: dedupeBuses(batches.flat()),
+    dt,
+    depot,
   };
 }
 
@@ -1173,7 +1281,12 @@ async function handleApi(req, res, reqUrl) {
         sendJson(res, 400, { error: "Mã điểm dừng không hợp lệ." });
         return;
       }
-      const data = await mergedArrivals(stationId, lat, lng);
+      const extraRoutes = String(reqUrl.searchParams.get("routes") || "")
+        .split(",")
+        .map((code) => code.trim().toUpperCase())
+        .filter((code) => /^[A-Z0-9]{1,10}$/.test(code))
+        .slice(0, 30);
+      const data = await mergedArrivals(stationId, lat, lng, extraRoutes);
       sendJson(res, 200, data);
       return;
     }
