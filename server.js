@@ -170,18 +170,39 @@ function readBody(res) {
   });
 }
 
-function vinbusRequest(target, socket) {
+// Gửi các trường dạng multipart/form-data (giống FormData của trang maps.vinbus.vn).
+function vinbusPost(pathname, fields) {
+  const boundary = `----busstop${crypto.randomBytes(8).toString("hex")}`;
+  const parts = Object.entries(fields).map(
+    ([name, value]) =>
+      `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`
+  );
+  const body = Buffer.from(`${parts.join("")}--${boundary}--\r\n`, "utf8");
+  const send = {
+    method: "POST",
+    body,
+    headers: {
+      "Content-Type": `multipart/form-data; boundary=${boundary}`,
+      "Content-Length": body.length,
+    },
+  };
+  const wait = Math.max(0, vinbusPauseUntil - Date.now());
+  return delay(wait).then(() => vinbusFetch(pathname, send));
+}
+
+function vinbusRequest(target, socket, send = {}) {
   const headers = {
     Accept: "application/json",
     Host: target.host,
     Origin: "https://maps.vinbus.vn",
     Referer: "https://maps.vinbus.vn/",
+    ...(send.headers || {}),
   };
   const options = {
     hostname: target.hostname,
     port: 443,
     path: `${target.pathname}${target.search}`,
-    method: "GET",
+    method: send.method || "GET",
     headers,
     timeout: 25000,
   };
@@ -192,7 +213,7 @@ function vinbusRequest(target, socket) {
   return https.request(options);
 }
 
-function vinbusFetch(pathname) {
+function vinbusFetch(pathname, send = {}) {
   const target = new URL(`${VINBUS}${pathname}`);
   const proxy = getProxy();
   return new Promise((resolve, reject) => {
@@ -219,11 +240,11 @@ function vinbusFetch(pathname) {
     };
 
     if (!proxy) {
-      const req = vinbusRequest(target);
+      const req = vinbusRequest(target, null, send);
       req.on("timeout", () => req.destroy(new Error("Không kết nối được VinBus.")));
       req.on("error", () => done(new Error("Không kết nối được VinBus.")));
       req.on("response", onResponse);
-      req.end();
+      req.end(send.body);
       return;
     }
 
@@ -242,11 +263,11 @@ function vinbusFetch(pathname) {
         done(new Error("Không kết nối được VinBus."));
         return;
       }
-      const req = vinbusRequest(target, socket);
+      const req = vinbusRequest(target, socket, send);
       req.on("timeout", () => req.destroy(new Error("Không kết nối được VinBus.")));
       req.on("error", () => done(new Error("Không kết nối được VinBus.")));
       req.on("response", onResponse);
-      req.end();
+      req.end(send.body);
     });
     connect.end();
   });
@@ -620,31 +641,71 @@ function queryPlan(stops, here) {
   return ids.filter((id) => Number.isFinite(id));
 }
 
-async function routeVehicles(detail, code, lat, lng) {
+// Một lần hỏi VinBus cho mọi trạm của tuyến (cả hai chiều): ra toàn bộ xe đang chạy.
+const liveCache = new Map();
+const LIVE_TTL = 10000;
+
+function routeLive(detail, routeId) {
+  const key = String(routeId);
+  const hit = liveCache.get(key);
+  if (hit && Date.now() - hit.at < LIVE_TTL) return hit.value;
+  const ids = [
+    ...new Set(
+      (Array.isArray(detail?.stations) ? detail.stations : [])
+        .map((stop) => Number(stop.stationId))
+        .filter((id) => Number.isFinite(id))
+    ),
+  ];
+  if (!ids.length) return Promise.reject(new Error("Tuyến chưa có danh sách trạm."));
+  const value = vinbusPost("/client/station/estimate_bus_to_station_multi", {
+    regionCode: VINBUS_REGION,
+    data: ids.map((id) => `${id}:${routeId}`).join("|"),
+  }).then((rows) => {
+    if (!Array.isArray(rows)) throw new Error("Không đọc được xe VinBus.");
+    return rows;
+  });
+  liveCache.set(key, { at: Date.now(), value });
+  value.catch(() => {
+    if (liveCache.get(key)?.value === value) liveCache.delete(key);
+  });
+  return value;
+}
+
+async function routeVehicles(detail, code, lat, lng, routeId) {
   const stations = Array.isArray(detail.stations) ? detail.stations : [];
   const wanted = code.toUpperCase();
   const directions = [0, 1].map((direction) => {
     const stops = stations
       .filter((stop) => stop.stationDirection === direction)
       .sort((a, b) => a.stationOrder - b.stationOrder);
-    return { direction, stops, here: anchorIndex(stops, lat, lng) };
+    const here = anchorIndex(stops, lat, lng);
+    const hereMeters =
+      here >= 0 ? metersBetween(lat, lng, Number(stops[here].lat), Number(stops[here].lng)) : Infinity;
+    return { direction, stops, here, hereMeters };
   });
-  const byId = new Map();
+  // Một trạm có thể nằm ở cả hai chiều (bến đầu/cuối chung).
+  const placesOf = new Map();
   for (const dir of directions) {
     dir.stops.forEach((stop, index) => {
-      byId.set(Number(stop.stationId), { index, direction: dir.direction });
+      const id = Number(stop.stationId);
+      if (!placesOf.has(id)) placesOf.set(id, []);
+      placesOf.get(id).push({ index, direction: dir.direction });
     });
   }
+  const placeOn = (id, direction) =>
+    (placesOf.get(Number(id)) || []).find((place) => place.direction === direction) || null;
   const sightings = new Map();
   const queried = new Set();
+  const ourRoute = (route) =>
+    (routeId != null && String(route.routeId) === String(routeId)) ||
+    String(route.routeNo || "").toUpperCase() === wanted;
 
   function absorb(rows, queriedId) {
-    const place = byId.get(Number(queriedId));
-    if (!place || !Array.isArray(rows)) return;
+    const places = placesOf.get(Number(queriedId));
+    if (!places || !Array.isArray(rows)) return;
     for (const route of rows) {
-      if (String(route.routeNo || "").toUpperCase() !== wanted) continue;
+      if (!ourRoute(route)) continue;
       const routeDir = Number(route.direction);
-      if (Number.isFinite(routeDir) && routeDir !== place.direction) continue;
       const list = Array.isArray(route.list) ? route.list : [];
       for (const vehicle of list) {
         const rawPlate = vehicle.busId || vehicle.vehicleNumber || "";
@@ -652,15 +713,20 @@ async function routeVehicles(detail, code, lat, lng) {
         const vehicleDir = Number.isFinite(Number(vehicle.direction))
           ? Number(vehicle.direction)
           : routeDir;
-        if (Number.isFinite(vehicleDir) && vehicleDir !== place.direction) continue;
+        const place = Number.isFinite(vehicleDir)
+          ? places.find((item) => item.direction === vehicleDir)
+          : places.length === 1
+            ? places[0]
+            : null;
+        if (!place) continue;
         const plate = String(rawPlate).trim();
         const key = `${place.direction}|${plate.replace(/[^0-9A-Za-z]/g, "").toUpperCase()}`;
         if (key.endsWith("|")) continue;
         const rowsForBus = sightings.get(key) || [];
         rowsForBus.push({
           plate,
-          name: route.routeName || code,
-          routeId: route.routeId,
+          name: route.routeName || detail.routeName || code,
+          routeId: route.routeId ?? routeId,
           directionId: place.direction,
           queriedId: Number(queriedId),
           index: place.index,
@@ -685,17 +751,27 @@ async function routeVehicles(detail, code, lat, lng) {
     for (const batch of batches) absorb(batch.rows, batch.id);
   }
 
-  await pull(directions.flatMap((dir) => queryPlan(dir.stops, dir.here)));
-  const followUps = [];
-  for (const rows of sightings.values()) {
-    const dir = directions.find((item) => item.direction === rows[0].directionId);
-    const here = dir ? dir.here : -1;
-    if (here < 0 || rows.some((row) => row.index === here)) continue;
-    const nextId = rows.find((row) => Number.isFinite(row.nextId))?.nextId;
-    const next = byId.get(nextId);
-    if (next && next.direction === rows[0].directionId && next.index > here) followUps.push(nextId);
+  let live = null;
+  if (routeId != null) live = await routeLive(detail, routeId).catch(() => null);
+  if (live) {
+    for (const station of live) {
+      queried.add(Number(station.stationId));
+      absorb(station.list, station.stationId);
+    }
+  } else {
+    // Dự phòng: hỏi từng trạm như trước.
+    await pull(directions.flatMap((dir) => queryPlan(dir.stops, dir.here)));
+    const followUps = [];
+    for (const rows of sightings.values()) {
+      const dir = directions.find((item) => item.direction === rows[0].directionId);
+      const here = dir ? dir.here : -1;
+      if (here < 0 || rows.some((row) => row.index === here)) continue;
+      const nextId = rows.find((row) => Number.isFinite(row.nextId))?.nextId;
+      const next = placeOn(nextId, rows[0].directionId);
+      if (next && next.index > here) followUps.push(nextId);
+    }
+    if (followUps.length) await pull(followUps);
   }
-  if (followUps.length) await pull(followUps);
 
   const buses = [];
   for (const rows of sightings.values()) {
@@ -704,8 +780,7 @@ async function routeVehicles(detail, code, lat, lng) {
     const here = dir ? dir.here : -1;
     const atHere = here >= 0 && rows.some((row) => row.index === here);
     const nextId = rows.find((row) => Number.isFinite(row.nextId))?.nextId;
-    const next = Number.isFinite(nextId) ? byId.get(nextId) : null;
-    const nextOnRoute = next && next.direction === sample.directionId ? next : null;
+    const nextOnRoute = Number.isFinite(nextId) ? placeOn(nextId, sample.directionId) : null;
     let stationId = null;
     let meters = null;
     let seconds = null;
@@ -724,10 +799,11 @@ async function routeVehicles(detail, code, lat, lng) {
       } else {
         const after = rows.filter((row) => row.index > here && Number.isFinite(row.meters));
         after.sort((a, b) => a.meters - b.meters || a.index - b.index);
-        if (!after.length) continue;
-        stationId = after[0].queriedId;
-        meters = after[0].meters;
-        seconds = after[0].seconds;
+        if (after.length) {
+          stationId = after[0].queriedId;
+          meters = after[0].meters;
+          seconds = after[0].seconds;
+        }
       }
     } else if (nextOnRoute && (here < 0 || nextOnRoute.index <= here)) {
       stationId = nextId;
@@ -745,6 +821,21 @@ async function routeVehicles(detail, code, lat, lng) {
       }
     }
 
+    if (!Number.isFinite(stationId)) {
+      // Không suy được trạm kế: lấy trạm gần xe nhất trong các trạm đã thấy xe.
+      const closest = rows
+        .filter((row) => Number.isFinite(row.meters))
+        .sort((a, b) => a.meters - b.meters || a.index - b.index)[0];
+      if (closest) {
+        stationId = closest.queriedId;
+        meters = closest.meters;
+        seconds = closest.seconds;
+      }
+    }
+    // Trạm xa nhất phía trước mà VinBus còn báo giờ tới (bến cuối hoặc trạm gần cuối).
+    const ahead = rows
+      .filter((row) => Number.isFinite(row.seconds))
+      .sort((a, b) => b.index - a.index)[0];
     const currentId = rows.find((row) => Number.isFinite(row.currentId))?.currentId;
     buses.push({
       BienKiemSoat: sample.plate,
@@ -754,12 +845,60 @@ async function routeVehicles(detail, code, lat, lng) {
       TimeRemained: seconds,
       directionId: sample.directionId,
       stationId: Number.isFinite(stationId) ? stationId : null,
-      currentStationId: byId.has(currentId) ? currentId : null,
+      currentStationId: placesOf.has(currentId) ? currentId : null,
       routeId: sample.routeId,
       passed,
+      aheadStationId: ahead ? ahead.queriedId : null,
+      aheadIndex: ahead ? ahead.index : null,
+      aheadMeters: ahead ? ahead.meters : null,
+      aheadSeconds: ahead ? ahead.seconds : null,
     });
   }
-  return buses;
+  // live: đã có đủ xe của cả tuyến (một lần hỏi mọi trạm), không phải dò từng trạm.
+  return { buses, live: Boolean(live), directions };
+}
+
+async function fleetLive(code, lat, lng) {
+  const match = await findVinbusRoute(code);
+  if (!match) return null;
+  const detail = await routeGeometry(match.routeId);
+  const found = await routeVehicles(detail, code, lat, lng, match.routeId);
+  return { match, detail, ...found };
+}
+
+// Xe chiều ngược đang chạy về bến cuối, lấy từ dữ liệu cả tuyến của VinBus.
+async function vinbusDepot(code, lat, lng) {
+  const found = await fleetLive(code, lat, lng).catch(() => null);
+  if (!found || !found.live) return [];
+  const { directions, buses } = found;
+  // Chiều của điểm = chiều có trạm gần điểm nhất; xe chiều kia chạy về bến rồi quay đầu qua điểm.
+  const located = directions.filter((dir) => dir.stops.length && dir.here >= 0);
+  let wanted = directions.filter((dir) => dir.stops.length);
+  if (located.length) {
+    const ours = located.reduce((best, dir) => (dir.hereMeters < best.hereMeters ? dir : best));
+    const other = directions.filter((dir) => dir !== ours && dir.stops.length);
+    if (other.length) wanted = other;
+  }
+  const out = [];
+  for (const dir of wanted) {
+    const last = dir.stops.length - 1;
+    const where = terminalName(dir.stops[last].stationName);
+    for (const bus of buses) {
+      if (bus.directionId !== dir.direction || bus.aheadIndex == null) continue;
+      const atTerminal = bus.aheadIndex === last;
+      const via = atTerminal ? "" : ` · còn tới ${terminalName(dir.stops[bus.aheadIndex].stationName)}`;
+      out.push({
+        BienKiemSoat: bus.BienKiemSoat,
+        Fleet: code,
+        FleetCode: `Về bến ${where}${via}`,
+        PartRemained: bus.aheadMeters,
+        TimeRemained: bus.aheadSeconds,
+        depot: true,
+        atTerminal,
+      });
+    }
+  }
+  return out;
 }
 
 async function pooled(items, limit, worker) {
@@ -793,15 +932,25 @@ async function stationEstimates(stationId) {
   return list;
 }
 
-async function busDetail(stationId, routeId, busId) {
+// Vị trí GPS một xe; giữ 10 giây để bản đồ cả tuyến không hỏi lại từng xe liên tục.
+const busDetailCache = new Map();
+
+function busDetail(stationId, routeId, busId) {
+  const key = `${stationId}|${routeId}|${busId}`;
+  const hit = busDetailCache.get(key);
+  if (hit && Date.now() - hit.at < LIVE_TTL) return hit.value;
   const path = `/client/station/bus_detail?regionCode=${VINBUS_REGION}&stationId=${stationId}&routeId=${routeId}&busId=${encodeURIComponent(busId)}`;
-  try {
-    return await vinbusGet(path);
-  } catch (error) {
+  const value = vinbusGet(path).catch(async (error) => {
     if (!/giới hạn/.test(error.message)) throw error;
     await delay(2200);
     return vinbusGet(path);
-  }
+  });
+  if (busDetailCache.size > 2000) busDetailCache.clear();
+  busDetailCache.set(key, { at: Date.now(), value });
+  value.catch(() => {
+    if (busDetailCache.get(key)?.value === value) busDetailCache.delete(key);
+  });
+  return value;
 }
 
 function nearAnchor(pointLat, pointLng, lat, lng) {
@@ -1022,10 +1171,9 @@ function nudgeStop(lat, lng, index) {
 }
 
 async function fleetBusesOnRoute(code, lat, lng) {
-  const match = await findVinbusRoute(code);
-  if (!match) return { vehicles: [], stops: new Map() };
-  const detail = await routeGeometry(match.routeId);
-  const vehicles = await routeVehicles(detail, code, lat, lng);
+  const found = await fleetLive(code, lat, lng);
+  if (!found) return { vehicles: [], stops: new Map() };
+  const { detail, buses: vehicles } = found;
   const stops = new Map();
   for (const stop of Array.isArray(detail?.stations) ? detail.stations : []) {
     const stopLat = Number(stop.lat);
@@ -1095,6 +1243,8 @@ function sideContains(stops, cityIds, lat, lng) {
 }
 
 async function depotBuses(code, cityIds, lat, lng) {
+  const fromVinbus = await vinbusDepot(code, lat, lng);
+  if (fromVinbus.length) return fromVinbus;
   const fleet = await timbusFleet(code);
   if (!fleet) return [];
   const sides = [fleet.go, fleet.re];
@@ -1294,10 +1444,9 @@ async function vinbusRouteInfo(code) {
 }
 
 async function vinbusVehicles(code, lat, lng) {
-  const match = await findVinbusRoute(code);
-  if (!match) return null;
-  const detail = await routeGeometry(match.routeId);
-  return { code, vehicles: await routeVehicles(detail, code, lat, lng) };
+  const found = await fleetLive(code, lat, lng);
+  if (!found) return null;
+  return { code, vehicles: found.buses, live: found.live };
 }
 
 function sendJson(res, status, payload, cache = "no-store") {

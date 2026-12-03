@@ -1376,7 +1376,8 @@ function renderVinbus() {
     const chip = document.createElement("button");
     chip.type = "button";
     chip.className = `chip${direction.id === state.vinbusDirection ? " active" : ""}`;
-    chip.textContent = direction.title;
+    const running = (route.vehicles || []).filter((bus) => Number(bus.directionId) === direction.id).length;
+    chip.textContent = running ? `${direction.title} · ${running} xe` : direction.title;
     chip.addEventListener("click", () => {
       state.vinbusDirection = direction.id;
       renderVinbus();
@@ -1408,7 +1409,9 @@ function renderVinbus() {
   }
   const passed = vehicles.filter((bus) => bus.passed && stopIndex(bus.stationId) > hereIndex).length;
   const passedNote = hereIndex >= 0 && passed ? ` · ${passed} đã đi qua điểm` : "";
-  pathStatus.textContent = `${vehicles.length} xe trên lộ trình${passedNote} · ${direction.stops.length} trạm`;
+  const total = (route.vehicles || []).length;
+  const otherNote = total > vehicles.length ? ` · cả tuyến ${total} xe đang chạy` : "";
+  pathStatus.textContent = `${vehicles.length} xe chiều này${passedNote}${otherNote} · ${direction.stops.length} trạm`;
   pathBuses.innerHTML = "";
   if (!vehicles.length) {
     const empty = document.createElement("p");
