@@ -795,7 +795,7 @@ async function mapBuses(stationId, lat, lng, fleet) {
     if (!previous || Number(bus.meters) < Number(previous.meters)) unique.set(key, bus);
   }
   const shown = [...unique.values()];
-  const lineItems = nearest.map((item) => ({
+  const lineItems = (fleetKey ? gpsItems : nearest).map((item) => ({
     routeId: item.routeId,
     direction: item.direction,
     fleet: item.fleet,
