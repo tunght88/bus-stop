@@ -464,6 +464,24 @@ button {
   gap: 10px;
 }
 
+.traffic {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.traffic-jam {
+  background: #d64545;
+}
+
+.traffic-slow {
+  background: #f08c00;
+}
+
 .depot-title {
   margin: 4px 8px 0;
   color: var(--muted);

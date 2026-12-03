@@ -597,6 +597,7 @@ function ensureMap() {
     maxZoom: 19,
   }).addTo(state.map);
   state.routeLayer = L.layerGroup().addTo(state.map);
+  state.trafficLayer = L.layerGroup().addTo(state.map);
   state.stopsLayer = L.layerGroup().addTo(state.map);
   state.mapMarkers = L.layerGroup().addTo(state.map);
   state.map.on("moveend", scheduleAreaStops);
@@ -738,6 +739,65 @@ function resetMapBuses() {
   state.stopMarker = null;
   if (state.routeLayer) state.routeLayer.clearLayers();
   if (state.mapMarkers) state.mapMarkers.clearLayers();
+  clearTraffic();
+}
+
+// ---- Tắc đường trên tuyến đang chọn (tốc độ từng đoạn theo ETA VinBus) ----
+const TRAFFIC_PAINT = {
+  jam: { color: "#d64545", label: "Tắc" },
+  slow: { color: "#f08c00", label: "Chậm" },
+  free: { color: "#2f9e44", label: "Thông thoáng" },
+};
+
+function clearTraffic() {
+  state.trafficSignature = "";
+  if (state.trafficLayer) state.trafficLayer.clearLayers();
+}
+
+function trafficCounts(traffic) {
+  const counts = { jam: 0, slow: 0 };
+  for (const dir of traffic || []) {
+    for (const segment of dir.segments || []) {
+      if (segment.level in counts) counts[segment.level] += 1;
+    }
+  }
+  return counts;
+}
+
+function trafficNote(traffic) {
+  const counts = trafficCounts(traffic);
+  const bits = [];
+  if (counts.jam) bits.push(`${counts.jam} đoạn tắc`);
+  if (counts.slow) bits.push(`${counts.slow} đoạn chậm`);
+  return bits.length ? ` · ${bits.join(", ")}` : "";
+}
+
+function segmentLabel(segment) {
+  const paint = TRAFFIC_PAINT[segment.level] || TRAFFIC_PAINT.free;
+  return `${paint.label} · ~${segment.kmh} km/h`;
+}
+
+function drawTraffic(traffic) {
+  if (!state.trafficLayer) return;
+  const slow = [];
+  for (const dir of traffic || []) {
+    for (const segment of dir.segments || []) {
+      if (segment.level !== "free" && Array.isArray(segment.points) && segment.points.length > 1) {
+        slow.push({ ...segment, direction: dir.direction });
+      }
+    }
+  }
+  const signature = slow.map((s) => `${s.direction}|${s.index}|${s.level}|${s.kmh}`).join(",");
+  if (signature === state.trafficSignature) return;
+  state.trafficSignature = signature;
+  state.trafficLayer.clearLayers();
+  for (const segment of slow) {
+    const paint = TRAFFIC_PAINT[segment.level];
+    const text = `${segmentLabel(segment)}<br>${escapeHtml(segment.from)} → ${escapeHtml(segment.to)}`;
+    L.polyline(segment.points, { color: paint.color, weight: 6, opacity: 0.75, lineCap: "round" })
+      .bindTooltip(text, { sticky: true })
+      .addTo(state.trafficLayer);
+  }
 }
 
 function directionPaint(direction) {
@@ -950,6 +1010,9 @@ function renderMap(data) {
   const shownBuses = buses.filter((bus) => fleetShown(bus.fleet));
   const shownRoutes = routes.filter((route) => fleetShown(route.fleet));
   drawRouteLines(shownRoutes);
+  const traffic = state.mapFleet && data.mapFleet === state.mapFleet ? data.traffic : null;
+  if (traffic) drawTraffic(traffic);
+  else clearTraffic();
   const points = [];
   const stopLat = Number(data.lat);
   const stopLng = Number(data.lng);
@@ -976,7 +1039,7 @@ function renderMap(data) {
   const total = Number(data.total) || buses.length;
   const kept = stale ? ` · giữ ${stale} vị trí cũ` : "";
   const passedNote = passed ? ` · ${passed} đã đi qua điểm` : "";
-  const hidden = state.mapHidden.size ? ` · ẩn ${state.mapHidden.size} tuyến` : "";
+  const hidden = `${state.mapHidden.size ? ` · ẩn ${state.mapHidden.size} tuyến` : ""}${trafficNote(traffic)}`;
   if (!Number.isFinite(stopLat) && !buses.length) {
     setMapStatus("Điểm này chưa có tọa độ để vẽ bản đồ.", true);
   } else if (!buses.length) {
@@ -1411,7 +1474,10 @@ function renderVinbus() {
   const passedNote = hereIndex >= 0 && passed ? ` · ${passed} đã đi qua điểm` : "";
   const total = (route.vehicles || []).length;
   const otherNote = total > vehicles.length ? ` · cả tuyến ${total} xe đang chạy` : "";
-  pathStatus.textContent = `${vehicles.length} xe chiều này${passedNote}${otherNote} · ${direction.stops.length} trạm`;
+  const dirTraffic = (route.traffic || []).filter((item) => item.direction === direction.id);
+  const segmentAt = new Map();
+  for (const item of dirTraffic) for (const segment of item.segments || []) segmentAt.set(segment.index, segment);
+  pathStatus.textContent = `${vehicles.length} xe chiều này${passedNote}${otherNote}${trafficNote(dirTraffic)} · ${direction.stops.length} trạm`;
   pathBuses.innerHTML = "";
   if (!vehicles.length) {
     const empty = document.createElement("p");
@@ -1436,6 +1502,13 @@ function renderVinbus() {
       const address = document.createElement("small");
       address.textContent = stop.address;
       label.append(address);
+    }
+    const segment = segmentAt.get(index);
+    if (segment && segment.level !== "free") {
+      const badge = document.createElement("small");
+      badge.className = `traffic traffic-${segment.level}`;
+      badge.textContent = `Đoạn tới trạm này: ${segmentLabel(segment)}`;
+      label.append(badge);
     }
     const hereBuses = atStop.get(index) || [];
     if (hereBuses.length) {
@@ -1505,7 +1578,7 @@ async function loadVinbus(code) {
       getJson(`/api/vinbus/vehicles?${live.toString()}`),
     ]);
     if (state.vinbusCode !== query) return;
-    const route = { ...info, vehicles: moving.vehicles || [] };
+    const route = { ...info, vehicles: moving.vehicles || [], traffic: moving.traffic || null };
     state.vinbus = route;
     let chosen = route.directions[0];
     let chosenMeters = Infinity;

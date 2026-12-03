@@ -855,15 +855,95 @@ async function routeVehicles(detail, code, lat, lng, routeId) {
     });
   }
   // live: đã có đủ xe của cả tuyến (một lần hỏi mọi trạm), không phải dò từng trạm.
-  return { buses, live: Boolean(live), directions };
+  return { buses, live: Boolean(live), rows: live || null, directions };
+}
+
+// ---- Tắc đường trên tuyến ----
+// VinBus báo cho mỗi xe quãng đường và thời gian tới từng trạm phía trước; chênh lệch giữa
+// hai trạm liền nhau cho tốc độ dự kiến của đoạn đó. Lấy trung vị trên các xe có đi qua đoạn.
+const JAM_KMH = 12;
+const SLOW_KMH = 20;
+
+function trafficLevel(kmh) {
+  if (kmh < JAM_KMH) return "jam";
+  if (kmh < SLOW_KMH) return "slow";
+  return "free";
+}
+
+function routeTraffic(directions, rows) {
+  const indexOf = new Map();
+  for (const dir of directions) {
+    dir.stops.forEach((stop, index) => indexOf.set(`${dir.direction}|${Number(stop.stationId)}`, index));
+  }
+  const perBus = new Map();
+  for (const station of rows || []) {
+    for (const route of Array.isArray(station.list) ? station.list : []) {
+      for (const vehicle of Array.isArray(route.list) ? route.list : []) {
+        const plate = plateKey(vehicle.busId || vehicle.vehicleNumber);
+        const direction = Number(vehicle.direction);
+        const meters = Number(vehicle.distance);
+        const seconds = Number(vehicle.time);
+        if (!plate || vehicle.type === 1 || !Number.isFinite(meters) || !Number.isFinite(seconds)) continue;
+        const index = indexOf.get(`${direction}|${Number(station.stationId)}`);
+        if (index == null) continue;
+        const key = `${direction}|${plate}`;
+        if (!perBus.has(key)) perBus.set(key, { direction, at: new Map() });
+        perBus.get(key).at.set(index, { meters, seconds });
+      }
+    }
+  }
+  const samples = new Map();
+  for (const bus of perBus.values()) {
+    for (const [index, here] of bus.at) {
+      const before = bus.at.get(index - 1);
+      if (!before) continue;
+      const meters = here.meters - before.meters;
+      const seconds = here.seconds - before.seconds;
+      if (meters <= 20 || seconds <= 0) continue;
+      const kmh = (meters / seconds) * 3.6;
+      if (kmh > 90) continue;
+      const key = `${bus.direction}|${index}`;
+      if (!samples.has(key)) samples.set(key, []);
+      samples.get(key).push(kmh);
+    }
+  }
+  return directions.map((dir) => {
+    const segments = [];
+    dir.stops.forEach((stop, index) => {
+      const list = samples.get(`${dir.direction}|${index}`);
+      if (!list || index === 0) return;
+      list.sort((a, b) => a - b);
+      const kmh = Math.round(list[Math.floor(list.length / 2)]);
+      const level = trafficLevel(kmh);
+      const segment = {
+        index,
+        from: dir.stops[index - 1].stationName,
+        to: stop.stationName,
+        kmh,
+        level,
+        buses: list.length,
+      };
+      // Chỉ gửi hình của đoạn chậm/tắc; đoạn thông thoáng đã có sẵn trên đường lộ trình.
+      if (level !== "free") {
+        const points = parsePathPoints(stop.pathPoints);
+        if (points.length > 1) segment.points = points;
+      }
+      segments.push(segment);
+    });
+    return { direction: dir.direction, segments };
+  });
 }
 
 async function fleetLive(code, lat, lng) {
   const match = await findVinbusRoute(code);
   if (!match) return null;
   const detail = await routeGeometry(match.routeId);
-  const found = await routeVehicles(detail, code, lat, lng, match.routeId);
-  return { match, detail, ...found };
+  const found = { match, detail, ...(await routeVehicles(detail, code, lat, lng, match.routeId)) };
+  if (found.live) {
+    found.traffic = routeTraffic(found.directions, found.rows);
+    await addTerminalBuses(code, found).catch(() => {});
+  }
+  return found;
 }
 
 // Xe chiều ngược đang chạy về bến cuối, lấy từ dữ liệu cả tuyến của VinBus.
@@ -1068,9 +1148,11 @@ async function mapBuses(stationId, lat, lng, fleet) {
     fleet: item.fleet,
     name: item.name,
   }));
+  let traffic = null;
   if (fleet) {
     try {
       const found = await fleetBusesOnRoute(fleet, lat, lng);
+      traffic = found.traffic;
       const vehicles = found.vehicles || [];
       const stops = found.stops || new Map();
       const have = new Set(shown.map((bus) => plateKey(bus.plate)));
@@ -1159,6 +1241,7 @@ async function mapBuses(stationId, lat, lng, fleet) {
     missed,
     failedStations,
     keepAll: nearbyFailed,
+    traffic,
   };
 }
 
@@ -1172,8 +1255,8 @@ function nudgeStop(lat, lng, index) {
 
 async function fleetBusesOnRoute(code, lat, lng) {
   const found = await fleetLive(code, lat, lng);
-  if (!found) return { vehicles: [], stops: new Map() };
-  const { detail, buses: vehicles } = found;
+  if (!found) return { vehicles: [], stops: new Map(), traffic: null };
+  const { detail, buses: vehicles, traffic } = found;
   const stops = new Map();
   for (const stop of Array.isArray(detail?.stations) ? detail.stations : []) {
     const stopLat = Number(stop.lat);
@@ -1181,7 +1264,7 @@ async function fleetBusesOnRoute(code, lat, lng) {
     if (!Number.isFinite(stopLat) || !Number.isFinite(stopLng)) continue;
     stops.set(Number(stop.stationId), { lat: stopLat, lng: stopLng });
   }
-  return { vehicles, stops };
+  return { vehicles, stops, traffic: traffic || null };
 }
 
 const partCache = new Map();
@@ -1253,10 +1336,6 @@ async function depotBuses(code, cityIds, lat, lng) {
   let opposite = sides;
   if (contains[0] && !contains[1]) opposite = [sides[1]];
   else if (contains[1] && !contains[0]) opposite = [sides[0]];
-  const ours = (row) =>
-    String(row.Fleet || "").toUpperCase() === fleet.code &&
-    plateKey(row.BienKiemSoat) &&
-    !scheduledPlate(row.BienKiemSoat);
   const kept = new Map();
   const add = (row, stop, terminal, atTerminal) => {
     const plate = plateKey(row.BienKiemSoat);
@@ -1277,24 +1356,100 @@ async function depotBuses(code, cityIds, lat, lng) {
     });
   };
   for (const stops of opposite.filter((side) => side.length)) {
-    const terminal = stops[stops.length - 1];
-    // Bến cuối và 2 trạm gần cuối của chiều ngược.
-    const nearLast = stops.slice(Math.max(0, stops.length - 3), stops.length - 1).reverse();
-    const [terminalRows, ...nearRows] = await Promise.all(
-      [terminal, ...nearLast].map((stop) => cachedTimbusArrivals(stop.id).catch(() => []))
-    );
-    // Bến cuối thường là bến chung hai chiều: chỉ giữ xe có nhãn chiều giống xe ở trạm gần cuối.
-    const labels = new Set();
-    for (const rows of nearRows) for (const row of rows.filter(ours)) labels.add(String(row.FleetCode || ""));
-    for (const row of terminalRows.filter(ours)) {
-      if (labels.size && !labels.has(String(row.FleetCode || ""))) continue;
-      add(row, terminal, terminal, true);
-    }
+    const { terminal, terminalRows, nearLast, nearRows } = await timbusTerminalRows(fleet, stops);
+    for (const row of terminalRows) add(row, terminal, terminal, true);
     nearLast.forEach((stop, index) => {
-      for (const row of nearRows[index].filter(ours)) add(row, stop, terminal, false);
+      for (const row of nearRows[index]) add(row, stop, terminal, false);
     });
   }
   return [...kept.values()];
+}
+
+// Xe của tuyến đang chạy tới bến cuối của một chiều timbus (và tới 2 trạm gần cuối).
+async function timbusTerminalRows(fleet, stops) {
+  const ours = (row) =>
+    String(row.Fleet || "").toUpperCase() === fleet.code &&
+    plateKey(row.BienKiemSoat) &&
+    !scheduledPlate(row.BienKiemSoat);
+  const terminal = stops[stops.length - 1];
+  const nearLast = stops.slice(Math.max(0, stops.length - 3), stops.length - 1).reverse();
+  const [atTerminal, ...nearAll] = await Promise.all(
+    [terminal, ...nearLast].map((stop) => cachedTimbusArrivals(stop.id).catch(() => []))
+  );
+  const nearRows = nearAll.map((rows) => rows.filter(ours));
+  // Bến cuối là bến chung hai chiều: timbus ghi "(Về bến)" cho xe đang chạy vào bến,
+  // "(Xuất bến)" cho lượt quay đầu. Không có nhãn đó thì giữ xe cùng nhãn với trạm gần cuối.
+  const label = (row) => String(row.FleetCode || "").normalize("NFC");
+  const mine = atTerminal.filter(ours);
+  const arriving = mine.filter((row) => /Về bến/i.test(label(row)));
+  const labels = new Set();
+  for (const rows of nearRows) for (const row of rows) labels.add(label(row));
+  const terminalRows = arriving.length
+    ? arriving
+    : mine.filter((row) => labels.has(label(row)) && !/Xuất bến/i.test(label(row)));
+  return { terminal, terminalRows, nearLast, nearRows };
+}
+
+// VinBus không báo giờ tới bến cuối, nên xe đã qua trạm gần cuối biến mất khỏi dữ liệu VinBus.
+// Bù bằng timbus tại bến cuối: thêm xe còn thiếu, và gắn giờ tới bến cho xe đã có.
+async function addTerminalBuses(code, found) {
+  const fleet = await timbusFleet(code).catch(() => null);
+  if (!fleet) return;
+  const sides = [fleet.go, fleet.re].filter((side) => side.length);
+  const seen = new Map();
+  for (const bus of found.buses) seen.set(plateKey(bus.BienKiemSoat), bus);
+  await Promise.all(
+    found.directions.map(async (dir) => {
+      const last = dir.stops.length - 1;
+      if (last < 0) return;
+      const end = dir.stops[last];
+      let side = null;
+      let best = 400;
+      for (const stops of sides) {
+        const tail = stops[stops.length - 1];
+        const meters = metersBetween(Number(end.lat), Number(end.lng), tail.lat, tail.lng);
+        if (meters < best) {
+          best = meters;
+          side = stops;
+        }
+      }
+      if (!side) return;
+      const { terminalRows } = await timbusTerminalRows(fleet, side).catch(() => ({ terminalRows: [] }));
+      for (const row of terminalRows) {
+        const key = plateKey(row.BienKiemSoat);
+        const meters = Number.isFinite(Number(row.PartRemained)) ? Math.round(Number(row.PartRemained)) : null;
+        const seconds = Number.isFinite(Number(row.TimeRemained)) ? Math.round(Number(row.TimeRemained)) : null;
+        const known = seen.get(key);
+        if (known) {
+          if (known.directionId !== dir.direction) continue;
+          known.aheadStationId = Number(end.stationId);
+          known.aheadIndex = last;
+          known.aheadMeters = meters;
+          known.aheadSeconds = seconds;
+          continue;
+        }
+        const bus = {
+          BienKiemSoat: String(row.BienKiemSoat).trim(),
+          Fleet: code,
+          FleetCode: found.detail?.routeName || code,
+          PartRemained: meters,
+          TimeRemained: seconds,
+          directionId: dir.direction,
+          stationId: Number(end.stationId),
+          currentStationId: null,
+          routeId: found.match.routeId,
+          passed: dir.here >= 0 && dir.here < last,
+          aheadStationId: Number(end.stationId),
+          aheadIndex: last,
+          aheadMeters: meters,
+          aheadSeconds: seconds,
+          nearTerminal: true,
+        };
+        seen.set(key, bus);
+        found.buses.push(bus);
+      }
+    })
+  );
 }
 
 async function mergedArrivals(stationId, lat, lng, extraRoutes = []) {
@@ -1446,7 +1601,7 @@ async function vinbusRouteInfo(code) {
 async function vinbusVehicles(code, lat, lng) {
   const found = await fleetLive(code, lat, lng);
   if (!found) return null;
-  return { code, vehicles: found.buses, live: found.live };
+  return { code, vehicles: found.buses, live: found.live, traffic: found.traffic || null };
 }
 
 function sendJson(res, status, payload, cache = "no-store") {
