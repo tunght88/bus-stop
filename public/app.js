@@ -569,8 +569,15 @@ function fleetShown(fleet) {
   return !state.mapHidden.has(fleet || "—");
 }
 
+function mapFleetNames() {
+  const fleets = new Set(state.stop?.routes || []);
+  for (const bus of state.busPositions.values()) fleets.add(bus.fleet || "—");
+  return fleets;
+}
+
 function renderMapFleets(buses) {
   const counts = new Map();
+  for (const fleet of state.stop?.routes || []) counts.set(fleet, 0);
   for (const bus of buses) {
     const fleet = bus.fleet || "—";
     counts.set(fleet, (counts.get(fleet) || 0) + 1);
@@ -979,8 +986,7 @@ mapFleets.addEventListener("click", (event) => {
   if (!button || !state.mapData) return;
   const fleet = button.dataset.fleet;
   if (!fleet) {
-    const fleets = new Set();
-    for (const bus of state.busPositions.values()) fleets.add(bus.fleet || "—");
+    const fleets = mapFleetNames();
     if (state.mapHidden.size === 0) {
       for (const name of fleets) state.mapHidden.add(name);
     } else state.mapHidden.clear();
@@ -995,10 +1001,8 @@ mapFleets.addEventListener("click", (event) => {
 });
 
 function visibleMapFleet() {
-  const fleets = new Set();
-  for (const bus of state.busPositions.values()) {
-    if (bus.fleet) fleets.add(bus.fleet);
-  }
+  const fleets = mapFleetNames();
+  fleets.delete("—");
   const shown = [...fleets].filter((fleet) => fleetShown(fleet));
   return shown.length === 1 ? shown[0] : "";
 }
