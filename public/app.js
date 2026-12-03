@@ -194,6 +194,8 @@ function getStatic(url) {
   const day = localDay();
   const job = getJson(url)
     .then((data) => {
+      // Dữ liệu tạm (server chưa có danh mục timbus) thì không giữ lại.
+      if (data && data.partial) return data;
       const entry = { day, data };
       staticMemory.set(key, entry);
       saveStatic(key, entry);
@@ -436,10 +438,12 @@ function renderPlaces(places) {
     placesEl.textContent = "";
     return;
   }
-  const names = places.map(
-    (place) => `${place.name} (${place.kind === "vinbus" ? "VinBus" : "xe thường"})`
-  );
-  placesEl.textContent = `Gộp ${places.length} điểm cùng phía, địa chỉ gần nhau: ${names.join(" · ")}`;
+  const names = places.map((place) => {
+    const source = place.source === "timbus" ? "timbus" : `VinBus${place.kind === "vinbus" ? "" : ", xe thường"}`;
+    return `${place.name} (${source})`;
+  });
+  const lead = places[0]?.source === "timbus" ? "Điểm timbus kèm trạm VinBus gần đó" : "Gộp các trạm cùng phía";
+  placesEl.textContent = `${lead} (${places.length}): ${names.join(" · ")}`;
 }
 
 function mergeRoutes(extra) {
@@ -630,20 +634,19 @@ async function renderAreaStops() {
   const tiles = areaTiles(bounds);
   if (tiles.length > STOPS_MAX_TILES) return;
   const ticket = (state.stopsTicket = (state.stopsTicket || 0) + 1);
+  // Server đã gộp sẵn: điểm timbus là chuẩn, trạm VinBus gắn vào điểm timbus gần nhất.
   const batches = await Promise.all(
     tiles.map((tile) =>
       getStatic(`/api/stops-tile?tile=${tile}`)
-        .then((data) => data.stations || [])
+        .then((data) => data.groups || [])
         .catch(() => [])
     )
   );
   if (ticket !== state.stopsTicket) return;
   const unique = new Map();
-  for (const station of batches.flat()) unique.set(String(station.stationId), station);
+  for (const group of batches.flat()) unique.set(group.id || `${group.lat},${group.lng}`, group);
   const padded = bounds.pad(0.1);
-  const groups = BusPlaces.groupPlaces([...unique.values()]).filter((group) =>
-    padded.contains([group.lat, group.lng])
-  );
+  const groups = [...unique.values()].filter((group) => padded.contains([group.lat, group.lng]));
   const signature = groups.map((group) => `${group.lat},${group.lng}`).sort().join("|") + `|${stopKey(state.stop)}`;
   if (signature === state.stopsSignature) return;
   state.stopsSignature = signature;
@@ -1415,6 +1418,7 @@ function renderVinbus() {
   } else if (loose.length) {
     renderBusCards(pathBuses, loose);
   }
+  if (!vehicles.some((bus) => !bus.passed)) appendDepotBlock(pathBuses);
   direction.stops.forEach((stop, index) => {
     const item = document.createElement("li");
     if (index === hereIndex) item.className = "here";
@@ -1488,6 +1492,7 @@ async function loadVinbus(code) {
   pathStops.innerHTML = "";
   pathStatus.textContent = "";
   pathStatus.classList.remove("error");
+  loadVinbusDepot(query);
   try {
     const live = stopParams(state.stop);
     live.delete("stationId");
@@ -1511,11 +1516,69 @@ async function loadVinbus(code) {
     state.vinbusDirection = chosen ? chosen.id : 0;
     renderVinbus();
   } catch (error) {
+    if (state.vinbusCode !== query) return;
     state.vinbus = null;
     pathName.textContent = query;
     pathStatus.textContent = error.message;
     pathStatus.classList.add("error");
+    pathBuses.innerHTML = "";
+    appendDepotBlock(pathBuses, true);
   }
+}
+
+// Xe chiều ngược sắp về bến của tuyến đang xem: dùng khi không có xe sắp qua điểm.
+async function loadVinbusDepot(code) {
+  const stop = state.stop;
+  const params = stopParams(stop);
+  if (!params.has("stationId") && !params.has("lat")) {
+    state.vinbusDepot = null;
+    return;
+  }
+  state.vinbusDepot = { code, stop, status: "loading", buses: [] };
+  params.set("code", code);
+  let next;
+  try {
+    const data = await getJson(`/api/depot?${params.toString()}`);
+    next = { code, stop, status: "done", buses: parseBuses({ dt: data.depot }) };
+  } catch (error) {
+    next = { code, stop, status: "error", message: error.message, buses: [] };
+  }
+  if (state.vinbusCode !== code || state.stop !== stop) return;
+  state.vinbusDepot = next;
+  if (state.view !== "route") return;
+  if (state.vinbus) renderVinbus();
+  else if (pathStatus.classList.contains("error")) {
+    pathBuses.innerHTML = "";
+    appendDepotBlock(pathBuses, true);
+  }
+}
+
+// routeFailed: không đọc được lộ trình nên không biết có xe sắp qua điểm hay không.
+function appendDepotBlock(target, routeFailed = false) {
+  const depot = state.vinbusDepot;
+  if (!depot || depot.code !== state.vinbusCode || depot.stop !== state.stop) return;
+  const block = document.createElement("section");
+  block.className = "depot";
+  const title = document.createElement("h3");
+  title.className = "depot-title";
+  title.textContent = routeFailed
+    ? "Xe sắp về bến — quay đầu sẽ chạy qua điểm này"
+    : "Chưa có xe sắp qua điểm — xe sắp về bến, quay đầu sẽ chạy qua đây";
+  block.append(title);
+  const note = document.createElement("p");
+  note.className = "empty";
+  if (depot.status === "loading") note.textContent = "Đang tìm xe sắp về bến…";
+  else if (depot.status === "error") note.textContent = depot.message;
+  else if (!depot.buses.length) note.textContent = `Hiện không có xe tuyến ${depot.code} nào đang về bến.`;
+  if (note.textContent) {
+    block.append(note);
+  } else {
+    const list = document.createElement("div");
+    list.className = "buses";
+    renderBusCards(list, depot.buses);
+    block.append(list);
+  }
+  target.append(block);
 }
 
 document.querySelector(".menu").addEventListener("click", (event) => {

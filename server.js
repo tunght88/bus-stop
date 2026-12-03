@@ -291,6 +291,7 @@ const {
   isVinbusRoute,
   samePlace,
   clusterPlaces,
+  groupPlaces,
 } = require("./public/places.js");
 
 function stationRow(row, lat, lng) {
@@ -322,38 +323,197 @@ async function nearbyPlaces(lat, lng) {
     .sort((a, b) => a.meters - b.meters);
 }
 
-// Trạm theo ô lưới 0,01° (~1,1 km); trình duyệt ghép các ô rồi tự gộp điểm.
+// ---- Gộp điểm: điểm dừng timbus là chuẩn, trạm VinBus gắn vào điểm timbus ----
+// VinBus đặt trạm lệch, trùng nhau; nên mỗi trạm VinBus được gắn vào điểm timbus theo
+// referCityStationId, nếu không có thì vào điểm timbus gần nhất trong ATTACH_METERS.
+// Trạm VinBus không gần điểm timbus nào mới đứng riêng (gộp với nhau theo quy tắc cũ).
 const TILE_DEG = 0.01;
-const tileCache = new Map();
+const ATTACH_METERS = 70;
+const catalogCache = new Map();
+let catalogLast = null;
 
-function tileStations(row, col) {
-  return daily(tileCache, `${row}_${col}`, async () => {
-    const south = row * TILE_DEG;
-    const west = col * TILE_DEG;
-    const lat = south + TILE_DEG / 2;
-    const lng = west + TILE_DEG / 2;
-    const rows = await vinbusGet(
-      `/client/station/near?lat=${lat.toFixed(5)}&lng=${lng.toFixed(5)}&r=800&regionCode=${VINBUS_REGION}`
-    );
-    if (!Array.isArray(rows)) return [];
-    return rows
-      .map((item) => stationRow(item))
-      .filter(
-        (place) =>
-          place.lat >= south &&
-          place.lat < south + TILE_DEG &&
-          place.lng >= west &&
-          place.lng < west + TILE_DEG
-      );
-  });
+function tileKey(lat, lng) {
+  return `${Math.floor(lat / TILE_DEG)}_${Math.floor(lng / TILE_DEG)}`;
 }
 
+// Danh mục mọi điểm dừng timbus, dựng từ danh sách trạm của từng tuyến; giữ trong ngày.
+function timbusCatalog() {
+  const job = daily(catalogCache, "all", async () => {
+    const list = await timbusSearchJson("act=searchfull&typ=1&key=");
+    const fleets = (Array.isArray(list?.dt?.Data) ? list.dt.Data : []).filter((row) => row.ObjectType === 1);
+    if (!fleets.length) throw new Error("Không lấy được danh sách tuyến timbus.");
+    const details = await pooled(fleets, 6, (fleet) =>
+      timbusSearchJson(`act=fleetdetail&fid=${Number(fleet.ObjectID)}`).catch(() => null)
+    );
+    const stops = new Map();
+    let loaded = 0;
+    details.forEach((detail, index) => {
+      if (!detail?.st || !detail.dt) return;
+      loaded += 1;
+      const code = String(fleets[index].FleedCode || "").toUpperCase();
+      for (const side of [detail.dt.Go, detail.dt.Re]) {
+        for (const row of Array.isArray(side?.Station) ? side.Station : []) {
+          const lat = Number(row.Geo?.Lat);
+          const lng = Number(row.Geo?.Lng);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+          const id = String(row.ObjectID);
+          let stop = stops.get(id);
+          if (!stop) {
+            stop = { id, name: String(row.Name || "").trim(), lat, lng, routes: new Set() };
+            stops.set(id, stop);
+          }
+          for (const route of String(row.FleetOver || "").split(",")) {
+            if (route.trim()) stop.routes.add(route.trim().toUpperCase());
+          }
+          if (code) stop.routes.add(code);
+        }
+      }
+    });
+    if (loaded < fleets.length / 2) throw new Error("Không đọc đủ lộ trình timbus.");
+    const grid = new Map();
+    for (const stop of stops.values()) {
+      stop.routes = [...stop.routes];
+      const key = tileKey(stop.lat, stop.lng);
+      if (!grid.has(key)) grid.set(key, []);
+      grid.get(key).push(stop);
+    }
+    return { stops, grid, fleets: fleets.length };
+  });
+  job.then((catalog) => {
+    catalogLast = catalog;
+  }, () => {});
+  return job;
+}
+
+// Đợi danh mục tối đa waitMs; chưa xong thì dùng bản gần nhất (có thể null).
+async function catalogNow(waitMs = 8000) {
+  try {
+    return await Promise.race([timbusCatalog(), delay(waitMs).then(() => catalogLast)]);
+  } catch {
+    return catalogLast;
+  }
+}
+
+function nearestTimbus(catalog, lat, lng, maxMeters) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  const row = Math.floor(lat / TILE_DEG);
+  const col = Math.floor(lng / TILE_DEG);
+  let best = null;
+  let bestMeters = maxMeters;
+  for (let dr = -1; dr <= 1; dr += 1) {
+    for (let dc = -1; dc <= 1; dc += 1) {
+      for (const stop of catalog.grid.get(`${row + dr}_${col + dc}`) || []) {
+        const meters = metersBetween(lat, lng, stop.lat, stop.lng);
+        if (meters <= bestMeters) {
+          best = stop;
+          bestMeters = meters;
+        }
+      }
+    }
+  }
+  return best;
+}
+
+function attachTarget(catalog, station) {
+  if (station.cityId && catalog.stops.has(station.cityId)) return catalog.stops.get(station.cityId);
+  return nearestTimbus(catalog, station.lat, station.lng, ATTACH_METERS);
+}
+
+function timbusPlace(stop) {
+  return {
+    name: stop.name,
+    address: "",
+    lat: stop.lat,
+    lng: stop.lng,
+    stationId: "",
+    cityId: stop.id,
+    routes: stop.routes,
+    kind: stop.routes.length && stop.routes.every(isVinbusRoute) ? "vinbus" : "city",
+    source: "timbus",
+  };
+}
+
+function groupShape(anchor, members) {
+  const places = [anchor, ...members];
+  return {
+    id: anchor.cityId || "",
+    name: anchor.name,
+    address: anchor.address || "",
+    lat: Number(anchor.lat),
+    lng: Number(anchor.lng),
+    routes: [...new Set(places.flatMap((place) => place.routes || []))],
+    places,
+  };
+}
+
+async function vinbusAround(lat, lng, meters) {
+  const rows = await vinbusGet(
+    `/client/station/near?lat=${lat.toFixed(6)}&lng=${lng.toFixed(6)}&r=${Math.round(meters)}&regionCode=${VINBUS_REGION}`
+  );
+  return Array.isArray(rows) ? rows.map((row) => stationRow(row)) : [];
+}
+
+// Điểm dừng đã gộp trong một ô 0,01° (~1,1 km) để vẽ lên bản đồ.
+const tileCache = new Map();
+
+async function tileGroups(row, col) {
+  const south = row * TILE_DEG;
+  const west = col * TILE_DEG;
+  const inTile = (place) =>
+    place.lat >= south && place.lat < south + TILE_DEG && place.lng >= west && place.lng < west + TILE_DEG;
+  const catalog = await catalogNow();
+  if (!catalog) {
+    // Chưa có danh mục timbus: tạm gộp trạm VinBus với nhau, không giữ lại.
+    const stations = await vinbusAround(south + TILE_DEG / 2, west + TILE_DEG / 2, 800);
+    return { groups: groupPlaces(stations.filter(inTile)), partial: true };
+  }
+  const timbusOnly = () => ({
+    groups: (catalog.grid.get(`${row}_${col}`) || []).map((stop) => groupShape(timbusPlace(stop), [])),
+    partial: true,
+  });
+  return daily(tileCache, `${row}_${col}`, async () => {
+    // Bán kính 900 m quanh tâm ô: phủ cả ô và lề ~150 m để bắt trạm VinBus lệch sang ô bên.
+    const stations = await vinbusAround(south + TILE_DEG / 2, west + TILE_DEG / 2, 900);
+    const groups = new Map();
+    for (const stop of catalog.grid.get(`${row}_${col}`) || []) {
+      groups.set(stop.id, { anchor: timbusPlace(stop), members: [] });
+    }
+    const loose = [];
+    for (const station of stations) {
+      const target = attachTarget(catalog, station);
+      if (target) {
+        groups.get(target.id)?.members.push(station);
+        continue;
+      }
+      if (inTile(station)) loose.push(station);
+    }
+    const out = [...groups.values()].map(({ anchor, members }) => groupShape(anchor, members));
+    for (const group of groupPlaces(loose)) out.push(group);
+    return { groups: out };
+  }).catch(timbusOnly);
+}
+
+// Các trạm gộp vào điểm đang chọn: điểm timbus + trạm VinBus gắn vào nó.
 const placesCache = new Map();
 
-function stopPlaces(stationId, lat, lng) {
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return Promise.resolve([]);
-  const key = `${stationId || ""}|${lat.toFixed(5)}|${lng.toFixed(5)}`;
-  return daily(placesCache, key, async () => clusterPlaces(await nearbyPlaces(lat, lng), stationId));
+async function stopPlaces(stationId, lat, lng) {
+  const catalog = await catalogNow();
+  const id = /^\d+$/.test(String(stationId || "")) ? String(stationId) : "";
+  if (!catalog) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return [];
+    return clusterPlaces(await nearbyPlaces(lat, lng), id);
+  }
+  const anchor = (id && catalog.stops.get(id)) || nearestTimbus(catalog, lat, lng, 20);
+  if (!anchor) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return [];
+    return clusterPlaces(await nearbyPlaces(lat, lng), id);
+  }
+  // VinBus lỗi thì vẫn trả điểm timbus (không giữ lại để lần sau hỏi lại VinBus).
+  return daily(placesCache, anchor.id, async () => {
+    const stations = await vinbusAround(anchor.lat, anchor.lng, ATTACH_METERS + 150);
+    const members = stations.filter((station) => attachTarget(catalog, station)?.id === anchor.id);
+    return [timbusPlace(anchor), ...members];
+  }).catch(() => Object.assign([timbusPlace(anchor)], { partial: true }));
 }
 
 async function timbusArrivals(stationId) {
@@ -937,29 +1097,52 @@ function sideContains(stops, cityIds, lat, lng) {
 async function depotBuses(code, cityIds, lat, lng) {
   const fleet = await timbusFleet(code);
   if (!fleet) return [];
-  const sides = [fleet.go, fleet.re].filter((stops) => stops.length);
-  let chosen = sides.filter((stops) => sideContains(stops, cityIds, lat, lng));
-  if (!chosen.length) chosen = sides;
-  const terminals = [...new Map(chosen.map((stops) => [stops[0].id, stops[0]])).values()];
+  const sides = [fleet.go, fleet.re];
+  const contains = sides.map((stops) => stops.length > 0 && sideContains(stops, cityIds, lat, lng));
+  // Chiều ngược = chiều không đi qua điểm; xe chạy hết chiều đó, quay đầu ở bến rồi mới qua điểm.
+  let opposite = sides;
+  if (contains[0] && !contains[1]) opposite = [sides[1]];
+  else if (contains[1] && !contains[0]) opposite = [sides[0]];
+  const ours = (row) =>
+    String(row.Fleet || "").toUpperCase() === fleet.code &&
+    plateKey(row.BienKiemSoat) &&
+    !scheduledPlate(row.BienKiemSoat);
   const kept = new Map();
-  for (const terminal of terminals) {
-    const rows = await cachedTimbusArrivals(terminal.id).catch(() => []);
-    for (const row of rows) {
-      if (String(row.Fleet || "").toUpperCase() !== fleet.code) continue;
-      const plate = plateKey(row.BienKiemSoat);
-      if (!plate || scheduledPlate(row.BienKiemSoat)) continue;
-      const seconds = Number(row.TimeRemained);
-      const previous = kept.get(plate);
-      if (previous && Number(previous.TimeRemained) <= seconds) continue;
-      kept.set(plate, {
-        BienKiemSoat: row.BienKiemSoat,
-        Fleet: String(row.Fleet),
-        FleetCode: `Về bến ${terminalName(terminal.name)}`,
-        PartRemained: row.PartRemained,
-        TimeRemained: row.TimeRemained,
-        depot: true,
-      });
+  const add = (row, stop, terminal, atTerminal) => {
+    const plate = plateKey(row.BienKiemSoat);
+    const previous = kept.get(plate);
+    if (previous) {
+      if (previous.atTerminal && !atTerminal) return;
+      if (previous.atTerminal === atTerminal && Number(previous.TimeRemained) <= Number(row.TimeRemained)) return;
     }
+    const where = terminalName(terminal.name);
+    kept.set(plate, {
+      BienKiemSoat: row.BienKiemSoat,
+      Fleet: String(row.Fleet),
+      FleetCode: atTerminal ? `Về bến ${where}` : `Về bến ${where} · còn tới ${terminalName(stop.name)}`,
+      PartRemained: row.PartRemained,
+      TimeRemained: row.TimeRemained,
+      depot: true,
+      atTerminal,
+    });
+  };
+  for (const stops of opposite.filter((side) => side.length)) {
+    const terminal = stops[stops.length - 1];
+    // Bến cuối và 2 trạm gần cuối của chiều ngược.
+    const nearLast = stops.slice(Math.max(0, stops.length - 3), stops.length - 1).reverse();
+    const [terminalRows, ...nearRows] = await Promise.all(
+      [terminal, ...nearLast].map((stop) => cachedTimbusArrivals(stop.id).catch(() => []))
+    );
+    // Bến cuối thường là bến chung hai chiều: chỉ giữ xe có nhãn chiều giống xe ở trạm gần cuối.
+    const labels = new Set();
+    for (const rows of nearRows) for (const row of rows.filter(ours)) labels.add(String(row.FleetCode || ""));
+    for (const row of terminalRows.filter(ours)) {
+      if (labels.size && !labels.has(String(row.FleetCode || ""))) continue;
+      add(row, terminal, terminal, true);
+    }
+    nearLast.forEach((stop, index) => {
+      for (const row of nearRows[index].filter(ours)) add(row, stop, terminal, false);
+    });
   }
   return [...kept.values()];
 }
@@ -1232,7 +1415,8 @@ async function handleApi(req, res, reqUrl) {
       if (!stop) return;
       const places = await stopPlaces(stop.stationId, stop.lat, stop.lng);
       const routes = [...new Set(places.flatMap((place) => place.routes))];
-      sendJson(res, 200, { places, routes }, STATIC_CACHE);
+      const partial = !catalogLast || Boolean(places.partial);
+      sendJson(res, 200, { places, routes, partial }, partial ? "no-store" : STATIC_CACHE);
       return;
     }
 
@@ -1242,8 +1426,8 @@ async function handleApi(req, res, reqUrl) {
         sendJson(res, 400, { error: "Ô bản đồ không hợp lệ." });
         return;
       }
-      const stations = await tileStations(Number(tile[1]), Number(tile[2]));
-      sendJson(res, 200, { tile: tile[0], stations }, STATIC_CACHE);
+      const data = await tileGroups(Number(tile[1]), Number(tile[2]));
+      sendJson(res, 200, { tile: tile[0], ...data }, data.partial ? "no-store" : STATIC_CACHE);
       return;
     }
 
@@ -1280,6 +1464,23 @@ async function handleApi(req, res, reqUrl) {
         return;
       }
       sendJson(res, 200, data);
+      return;
+    }
+
+    if (reqUrl.pathname === "/api/depot") {
+      const stop = readStop(reqUrl, res);
+      if (!stop) return;
+      const code = (reqUrl.searchParams.get("code") || "").trim().toUpperCase();
+      if (!/^[A-Z0-9]{1,10}$/.test(code)) {
+        sendJson(res, 400, { error: "Mã tuyến không hợp lệ." });
+        return;
+      }
+      const places = await stopPlaces(stop.stationId, stop.lat, stop.lng).catch(() => []);
+      const cityIds = new Set(places.map((place) => place.cityId).filter(Boolean));
+      if (stop.stationId) cityIds.add(stop.stationId);
+      const depot = await depotBuses(code, cityIds, stop.lat, stop.lng);
+      depot.sort((a, b) => Number(a.TimeRemained) - Number(b.TimeRemained));
+      sendJson(res, 200, { code, depot });
       return;
     }
 
@@ -1377,6 +1578,11 @@ if (require.main === module) {
   const host = process.env.HOST || "0.0.0.0";
   server.listen(PORT, host, () => {
     const proxy = getProxy();
+    // Dựng sẵn danh mục điểm dừng timbus để lần gọi đầu không phải chờ.
+    timbusCatalog().then(
+      (catalog) => console.log(`Danh mục timbus: ${catalog.stops.size} điểm, ${catalog.fleets} tuyến`),
+      (error) => console.log(`Chưa dựng được danh mục timbus: ${error.message}`)
+    );
     console.log(`Bus stop checker: http://127.0.0.1:${PORT}`);
     console.log(proxy ? `Proxy: ${proxy.href}` : "Proxy: direct");
   });

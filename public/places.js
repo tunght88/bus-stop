@@ -90,16 +90,30 @@
     return true;
   }
 
+  const SAME_SPOT_METERS = 15;
+
+  function placeMeters(a, b) {
+    const values = [a?.lat, a?.lng, b?.lat, b?.lng].map(Number);
+    if (values.some((value) => !Number.isFinite(value))) return null;
+    return metersBetween(values[0], values[1], values[2], values[3]);
+  }
+
   function samePlace(anchor, place) {
     if (anchor.stationId && place.stationId && String(anchor.stationId) === String(place.stationId)) {
       return true;
     }
-    if (isOpposite(anchor) !== isOpposite(place)) return false;
-    if (!addressesSimilar(anchor, place)) return false;
     const numberA = houseNumber(anchor);
     const numberB = houseNumber(place);
+    // Số nhà khác chẵn/lẻ: hai bên đường.
     if (numberA != null && numberB != null && numberA % 2 !== numberB % 2) return false;
-    return true;
+    // Cột trạm đứng cùng chỗ thì là một điểm, dù tên ghi khác nhau.
+    const meters = placeMeters(anchor, place);
+    if (meters != null && meters <= SAME_SPOT_METERS) return true;
+    // Cùng địa chỉ có số nhà (vd "175-177 Giải Phóng") là cùng một phía.
+    const addressA = foldAddress(anchor.address);
+    if (addressA && /\d/.test(addressA) && addressA === foldAddress(place.address)) return true;
+    if (isOpposite(anchor) !== isOpposite(place)) return false;
+    return addressesSimilar(anchor, place);
   }
 
   // Các trạm trong bán kính MERGE_METERS quanh một điểm, gộp quanh trạm neo.
