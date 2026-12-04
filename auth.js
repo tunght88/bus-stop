@@ -5,70 +5,16 @@
 const https = require("https");
 const crypto = require("crypto");
 
-const DATABASE_URL = process.env.DATABASE_URL || "";
+const { db, hasDb } = require("./db.js");
+
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
 const SESSION_COOKIE = "bus_sid";
 const SESSION_DAYS = 60;
 const MAX_BODY = 64 * 1024;
 const MAX_FAVORITES = 200;
 
-let pool = null;
-let ready = null;
-
 function enabled() {
-  return Boolean(DATABASE_URL && GOOGLE_CLIENT_ID);
-}
-
-function db() {
-  if (!DATABASE_URL) throw httpError(503, "Máy chủ chưa cấu hình cơ sở dữ liệu.");
-  if (!pool) {
-    const { Pool } = require("pg");
-    pool = new Pool({
-      connectionString: DATABASE_URL,
-      ssl: { rejectUnauthorized: false },
-      max: 5,
-      idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 10000,
-    });
-    pool.on("error", (error) => console.log(`Lỗi kết nối DB: ${error.message}`));
-  }
-  if (!ready) {
-    ready = pool
-      .query(
-        `CREATE TABLE IF NOT EXISTS app_users (
-           id BIGSERIAL PRIMARY KEY,
-           google_sub TEXT UNIQUE NOT NULL,
-           email TEXT NOT NULL,
-           name TEXT,
-           picture TEXT,
-           created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-           last_login_at TIMESTAMPTZ NOT NULL DEFAULT now()
-         );
-         CREATE TABLE IF NOT EXISTS app_sessions (
-           token_hash TEXT PRIMARY KEY,
-           user_id BIGINT NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
-           created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-           expires_at TIMESTAMPTZ NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS app_sessions_user ON app_sessions(user_id);
-         CREATE TABLE IF NOT EXISTS app_user_data (
-           user_id BIGINT PRIMARY KEY REFERENCES app_users(id) ON DELETE CASCADE,
-           favorites JSONB NOT NULL DEFAULT '[]'::jsonb,
-           updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-         );
-         -- Supabase mở schema public qua REST API: bật RLS, không policy nào,
-         -- để chỉ máy chủ (chủ bảng) đọc ghi được.
-         ALTER TABLE app_users ENABLE ROW LEVEL SECURITY;
-         ALTER TABLE app_sessions ENABLE ROW LEVEL SECURITY;
-         ALTER TABLE app_user_data ENABLE ROW LEVEL SECURITY;`
-      )
-      .then(() => pool)
-      .catch((error) => {
-        ready = null;
-        throw error;
-      });
-  }
-  return ready;
+  return Boolean(hasDb() && GOOGLE_CLIENT_ID);
 }
 
 function httpError(status, message) {

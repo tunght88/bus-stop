@@ -5,6 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
 const { handleAuth } = require("./auth.js");
+const { stored } = require("./store.js");
 
 const PORT = Number(process.env.PORT) || 8787;
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -274,31 +275,15 @@ function vinbusFetch(pathname, send = {}) {
   });
 }
 
-function vnDay() {
-  return new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
-}
+// Dữ liệu cố định (tuyến, lộ trình, điểm gộp) lưu trong RAM + DB (store.js),
+// quá 1 giờ thì lấy lại ở nền; khởi động lại thì đọc từ DB.
 
-// Dữ liệu cố định (tuyến, lộ trình, điểm gộp) giữ trong ngày, sang ngày mới thì hỏi lại.
-function daily(store, key, load) {
-  const day = vnDay();
-  const hit = store.get(key);
-  if (hit && hit.day === day) return hit.value;
-  const value = Promise.resolve().then(load);
-  store.set(key, { day, value });
-  value.catch(() => {
-    if (store.get(key)?.value === value) store.delete(key);
-  });
-  return value;
-}
-
-const routeListCache = new Map();
-
-function hanoiRouteList() {
-  return daily(routeListCache, VINBUS_REGION, async () => {
+function hanoiRouteList(opts) {
+  return stored("vinbus-routes", VINBUS_REGION, async () => {
     const rows = await vinbusGet(`/client/route/list?regionCode=${VINBUS_REGION}`);
     if (!Array.isArray(rows)) throw new Error("Danh sách tuyến VinBus không hợp lệ.");
     return rows;
-  });
+  }, opts);
 }
 
 async function findVinbusRoute(code) {
@@ -351,16 +336,35 @@ async function nearbyPlaces(lat, lng) {
 // Trạm VinBus không gần điểm timbus nào mới đứng riêng (gộp với nhau theo quy tắc cũ).
 const TILE_DEG = 0.01;
 const ATTACH_METERS = 70;
-const catalogCache = new Map();
 let catalogLast = null;
 
 function tileKey(lat, lng) {
   return `${Math.floor(lat / TILE_DEG)}_${Math.floor(lng / TILE_DEG)}`;
 }
 
-// Danh mục mọi điểm dừng timbus, dựng từ danh sách trạm của từng tuyến; giữ trong ngày.
-function timbusCatalog() {
-  const job = daily(catalogCache, "all", async () => {
+function buildCatalog(stopList, fleets) {
+  const stops = new Map();
+  const grid = new Map();
+  for (const stop of stopList) {
+    stops.set(stop.id, stop);
+    const key = tileKey(stop.lat, stop.lng);
+    if (!grid.has(key)) grid.set(key, []);
+    grid.get(key).push(stop);
+  }
+  return { stops, grid, fleets };
+}
+
+const catalogCodec = {
+  encode: (catalog) => ({ fleets: catalog.fleets, stops: [...catalog.stops.values()] }),
+  decode: (raw) => {
+    if (!raw || !Array.isArray(raw.stops) || !raw.stops.length) throw new Error("danh mục rỗng");
+    return buildCatalog(raw.stops, raw.fleets);
+  },
+};
+
+// Danh mục mọi điểm dừng timbus, dựng từ danh sách trạm của từng tuyến.
+function timbusCatalog(opts = {}) {
+  const job = stored("timbus-catalog", "all", async () => {
     const list = await timbusSearchJson("act=searchfull&typ=1&key=");
     const fleets = (Array.isArray(list?.dt?.Data) ? list.dt.Data : []).filter((row) => row.ObjectType === 1);
     if (!fleets.length) throw new Error("Không lấy được danh sách tuyến timbus.");
@@ -392,15 +396,9 @@ function timbusCatalog() {
       }
     });
     if (loaded < fleets.length / 2) throw new Error("Không đọc đủ lộ trình timbus.");
-    const grid = new Map();
-    for (const stop of stops.values()) {
-      stop.routes = [...stop.routes];
-      const key = tileKey(stop.lat, stop.lng);
-      if (!grid.has(key)) grid.set(key, []);
-      grid.get(key).push(stop);
-    }
-    return { stops, grid, fleets: fleets.length };
-  });
+    const stopList = [...stops.values()].map((stop) => ({ ...stop, routes: [...stop.routes] }));
+    return buildCatalog(stopList, fleets.length);
+  }, { ...catalogCodec, ...opts });
   job.then((catalog) => {
     catalogLast = catalog;
   }, () => {});
@@ -476,8 +474,6 @@ async function vinbusAround(lat, lng, meters) {
 }
 
 // Điểm dừng đã gộp trong một ô 0,01° (~1,1 km) để vẽ lên bản đồ.
-const tileCache = new Map();
-
 async function tileGroups(row, col) {
   const south = row * TILE_DEG;
   const west = col * TILE_DEG;
@@ -493,7 +489,7 @@ async function tileGroups(row, col) {
     groups: (catalog.grid.get(`${row}_${col}`) || []).map((stop) => groupShape(timbusPlace(stop), [])),
     partial: true,
   });
-  return daily(tileCache, `${row}_${col}`, async () => {
+  return stored("tile", `${row}_${col}`, async () => {
     // Bán kính 900 m quanh tâm ô: phủ cả ô và lề ~150 m để bắt trạm VinBus lệch sang ô bên.
     const stations = await vinbusAround(south + TILE_DEG / 2, west + TILE_DEG / 2, 900);
     const groups = new Map();
@@ -516,8 +512,6 @@ async function tileGroups(row, col) {
 }
 
 // Các trạm gộp vào điểm đang chọn: điểm timbus + trạm VinBus gắn vào nó.
-const placesCache = new Map();
-
 async function stopPlaces(stationId, lat, lng) {
   const catalog = await catalogNow();
   const id = /^\d+$/.test(String(stationId || "")) ? String(stationId) : "";
@@ -531,7 +525,7 @@ async function stopPlaces(stationId, lat, lng) {
     return clusterPlaces(await nearbyPlaces(lat, lng), id);
   }
   // VinBus lỗi thì vẫn trả điểm timbus (không giữ lại để lần sau hỏi lại VinBus).
-  return daily(placesCache, anchor.id, async () => {
+  return stored("places", anchor.id, async () => {
     const stations = await vinbusAround(anchor.lat, anchor.lng, ATTACH_METERS + 150);
     const members = stations.filter((station) => attachTarget(catalog, station)?.id === anchor.id);
     return [timbusPlace(anchor), ...members];
@@ -1279,8 +1273,6 @@ async function cachedTimbusArrivals(stationId) {
   return rows;
 }
 
-const timbusFleets = new Map();
-
 async function timbusSearchJson(body) {
   const upstream = await timbusPost("/Engine/Business/Search/action.ashx", body);
   try {
@@ -1292,7 +1284,7 @@ async function timbusSearchJson(body) {
 
 function timbusFleet(code) {
   const key = code.toUpperCase();
-  return daily(timbusFleets, key, async () => {
+  return stored("timbus-fleet", key, async () => {
     const found = await timbusSearchJson(`act=searchfull&typ=1&key=${encodeURIComponent(code)}`);
     const rows = Array.isArray(found?.dt?.Data) ? found.dt.Data : [];
     const match = rows.find(
@@ -1486,8 +1478,6 @@ async function mergedArrivals(stationId, lat, lng, extraRoutes = []) {
   };
 }
 
-const routeDetails = new Map();
-
 function parsePathPoints(value) {
   const line = [];
   for (const pair of String(value || "").trim().split(/\s+/)) {
@@ -1521,14 +1511,47 @@ function directionLine(detail, direction) {
   return line;
 }
 
-function routeGeometry(routeId) {
-  return daily(routeDetails, String(routeId), async () => {
+function routeGeometry(routeId, opts) {
+  return stored("vinbus-route", String(routeId), async () => {
     const detail = await vinbusGet(
       `/client/route/detail?routeId=${encodeURIComponent(routeId)}&regionCode=${VINBUS_REGION}`
     );
     if (!detail || typeof detail !== "object") throw new Error("Không đọc được lộ trình VinBus.");
     return detail;
+  }, opts);
+}
+
+// Đồng bộ định kỳ: danh mục điểm timbus, danh sách tuyến và lộ trình mọi tuyến VinBus.
+// stored() chỉ hỏi nguồn khi bản lưu đã quá 1 giờ, nên kiểm tra mỗi 10 phút là đủ.
+// Điểm gộp theo ô/điểm (tile, places) làm mới khi có người xem và bản lưu quá 1 giờ.
+let syncing = null;
+
+function syncStatic() {
+  if (syncing) return syncing;
+  syncing = (async () => {
+    const started = Date.now();
+    await timbusCatalog({ wait: true }).catch((error) => console.log(`Đồng bộ danh mục timbus lỗi: ${error.message}`));
+    const routes = await hanoiRouteList({ wait: true }).catch((error) => {
+      console.log(`Đồng bộ danh sách tuyến VinBus lỗi: ${error.message}`);
+      return [];
+    });
+    let failed = 0;
+    await pooled(routes.filter((row) => row && row.routeId != null), 3, (row) =>
+      routeGeometry(row.routeId, { wait: true }).catch(() => {
+        failed += 1;
+      })
+    );
+    const catalog = catalogLast;
+    if (Date.now() - started < 2000 && !failed) return; // mọi thứ còn mới, không hỏi nguồn
+    console.log(
+      `Đồng bộ dữ liệu cố định xong (${Math.round((Date.now() - started) / 1000)} s): ` +
+        `${catalog ? catalog.stops.size : 0} điểm timbus, ${routes.length} tuyến VinBus` +
+        (failed ? `, ${failed} lộ trình lỗi` : "")
+    );
+  })().finally(() => {
+    syncing = null;
   });
+  return syncing;
 }
 
 // Chỉ trả khóa lộ trình; trình duyệt tự lấy hình lộ trình qua /api/route-shape và giữ trong ngày.
@@ -1889,11 +1912,13 @@ if (require.main === module) {
   const host = process.env.HOST || "0.0.0.0";
   server.listen(PORT, host, () => {
     const proxy = getProxy();
-    // Dựng sẵn danh mục điểm dừng timbus để lần gọi đầu không phải chờ.
+    // Nạp sẵn danh mục điểm (từ DB nếu có) để lần gọi đầu không phải chờ, rồi đồng bộ định kỳ.
     timbusCatalog().then(
       (catalog) => console.log(`Danh mục timbus: ${catalog.stops.size} điểm, ${catalog.fleets} tuyến`),
       (error) => console.log(`Chưa dựng được danh mục timbus: ${error.message}`)
     );
+    setTimeout(syncStatic, 15 * 1000);
+    setInterval(syncStatic, 10 * 60 * 1000).unref();
     console.log(`Bus stop checker: http://127.0.0.1:${PORT}`);
     console.log(proxy ? `Proxy: ${proxy.href}` : "Proxy: direct");
   });
