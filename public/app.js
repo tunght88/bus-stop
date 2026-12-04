@@ -389,7 +389,32 @@ function renderGroupedBuses(target, buses, append = false) {
     const meta = document.createElement("p");
     meta.textContent = `${items.length} xe · gần nhất ${formatEta(first.seconds, first.meters)}`;
     summary.append(title, meta);
-    head.append(badge, summary);
+    const go = document.createElement("span");
+    go.className = "fleet-map";
+    go.append(iconSvg("map"));
+    head.append(badge, summary, go);
+    // Bấm phần đầu nhóm (tuyến) thì mở bản đồ của tuyến đó.
+    const fleet = first.fleet || "—";
+    head.className = "focusable";
+    head.tabIndex = 0;
+    head.setAttribute("role", "button");
+    head.title = `Xem tuyến ${fleet} trên bản đồ`;
+    head.setAttribute("aria-label", `Xem tuyến ${fleet} trên bản đồ`);
+    const openRoute = () => {
+      if (fleet !== "—" && state.routeFilter !== fleet) {
+        state.routeFilter = fleet;
+        renderRoutes();
+        renderBuses();
+      }
+      openMapFor(fleet);
+    };
+    head.addEventListener("click", openRoute);
+    head.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        openRoute();
+      }
+    });
     const list = document.createElement("ul");
     for (const bus of items) {
       const item = document.createElement("li");

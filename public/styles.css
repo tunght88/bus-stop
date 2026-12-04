@@ -475,7 +475,7 @@ button {
 
 .fleet header {
   display: grid;
-  grid-template-columns: 72px 1fr;
+  grid-template-columns: 72px 1fr auto;
   gap: 12px;
   align-items: center;
   padding: 12px;
@@ -804,11 +804,30 @@ button {
   transform: scale(1.15);
 }
 
+.fleet-map {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.fleet header.focusable:hover .fleet-map,
+.fleet header.focusable:focus-visible .fleet-map {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+
+.fleet header.focusable,
 .fleet li.focusable {
   cursor: pointer;
   transition: background-color 0.15s ease;
 }
 
+.fleet header.focusable:hover,
+.fleet header.focusable:focus-visible,
 .fleet li.focusable:hover,
 .fleet li.focusable:focus-visible {
   background: var(--yellow-soft, rgba(240, 180, 41, 0.18));
