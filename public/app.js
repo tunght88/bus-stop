@@ -19,7 +19,6 @@ const mapTitle = document.querySelector("#map-title");
 const mapStatus = document.querySelector("#map-status");
 const mapFleets = document.querySelector("#map-fleets");
 const mapRefresh = document.querySelector("#map-interval");
-const autoBox = document.querySelector("#auto");
 const pathForm = document.querySelector("#path-form");
 const vinbusInput = document.querySelector("#vinbus-code");
 const pathPanel = document.querySelector("#path");
@@ -30,6 +29,17 @@ const pathDirs = document.querySelector("#path-dirs");
 const pathStatus = document.querySelector("#path-status");
 const pathBuses = document.querySelector("#path-buses");
 const pathStops = document.querySelector("#path-stops");
+
+// Icon từ bộ SVG nhúng trong index.html (#i-<name>).
+function iconSvg(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#i-${name}`);
+  svg.append(use);
+  return svg;
+}
 
 const REFRESH_MS = 20000;
 const FAVORITES_KEY = "bus-favorites";
@@ -471,6 +481,7 @@ async function loadPlaces() {
 async function loadArrivals() {
   if (!state.stop || state.loading) return;
   state.loading = true;
+  refreshBtn.classList.add("loading");
   setStatus("Đang cập nhật…");
   try {
     await loadPlaces();
@@ -493,6 +504,7 @@ async function loadArrivals() {
     setStatus(error.message, true);
   } finally {
     state.loading = false;
+    refreshBtn.classList.remove("loading");
   }
 }
 
@@ -521,7 +533,9 @@ function favoriteIndex(stop) {
 
 function renderFavoriteButton() {
   const saved = favoriteIndex(state.stop) >= 0;
-  favoriteBtn.textContent = saved ? "Đã lưu" : "Lưu điểm";
+  const label = saved ? "Bỏ lưu điểm" : "Lưu điểm";
+  favoriteBtn.setAttribute("aria-label", label);
+  favoriteBtn.title = label;
   favoriteBtn.classList.toggle("saved", saved);
   favoriteBtn.setAttribute("aria-pressed", saved ? "true" : "false");
 }
@@ -695,7 +709,9 @@ function areaStopPopup(group) {
   box.append(routes);
   const pick = document.createElement("button");
   pick.type = "button";
-  pick.textContent = "Xem xe tại điểm này";
+  const pickText = document.createElement("span");
+  pickText.textContent = "Xem xe tại điểm này";
+  pick.append(iconSvg("bus"), pickText);
   pick.addEventListener("click", () => {
     state.map.closePopup();
     selectStop({
@@ -1183,7 +1199,15 @@ async function loadMap() {
 function renderFavorites() {
   favoriteList.innerHTML = "";
   favoritesEmpty.hidden = state.favorites.length > 0;
-  favoritesNav.textContent = state.favorites.length ? `Yêu thích (${state.favorites.length})` : "Yêu thích";
+  let badge = favoritesNav.querySelector(".count");
+  if (!badge) {
+    badge = document.createElement("b");
+    badge.className = "count";
+    favoritesNav.append(badge);
+  }
+  badge.textContent = String(state.favorites.length);
+  badge.hidden = !state.favorites.length;
+  favoritesNav.setAttribute("aria-label", `Yêu thích (${state.favorites.length})`);
   state.favorites.forEach((stop, index) => {
     const item = document.createElement("li");
     item.draggable = true;
@@ -1211,7 +1235,9 @@ function renderFavorites() {
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "favorite-remove";
-    remove.textContent = "Bỏ";
+    remove.append(iconSvg("close"));
+    remove.setAttribute("aria-label", `Bỏ ${stop.name || "điểm"} khỏi yêu thích`);
+    remove.title = "Bỏ khỏi yêu thích";
     remove.addEventListener("click", () => {
       state.favorites.splice(index, 1);
       saveFavorites();
@@ -1327,7 +1353,7 @@ function selectStop(stop) {
 
 function schedule() {
   clearInterval(state.timer);
-  if (!autoBox.checked || !state.stop) return;
+  if (!state.stop) return;
   state.timer = setInterval(() => {
     if (state.view === "arrivals") loadArrivals();
   }, REFRESH_MS);
@@ -1665,7 +1691,6 @@ document.querySelector(".menu").addEventListener("click", (event) => {
 refreshBtn.addEventListener("click", loadArrivals);
 favoriteBtn.addEventListener("click", toggleFavorite);
 renderFavorites();
-autoBox.addEventListener("change", schedule);
 pathForm.addEventListener("submit", (event) => {
   event.preventDefault();
   loadVinbus(vinbusInput.value);

@@ -8,6 +8,17 @@
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
+    <svg class="icon-sprite" aria-hidden="true" focusable="false">
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></symbol>
+      <symbol id="i-map" viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2z" /><path d="M9 4v14M15 6v14" /></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></symbol>
+      <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-2.9-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z" /></symbol>
+      <symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="19" r="2" /><circle cx="18" cy="5" r="2" /><path d="M8 19h7.5a3.5 3.5 0 0 0 0-7h-7a3.5 3.5 0 0 1 0-7H16" /></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66" /><path d="M20 4v5h-5" /></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6" /></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></symbol>
+      <symbol id="i-bus" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="14" rx="2" /><path d="M4 11h16M7 17v3M17 17v3M8 14h.01M16 14h.01" /></symbol>
+    </svg>
     <main class="wrap">
       <header class="mast">
         <p class="eyebrow">bản đồ bus · Hà Nội</p>
@@ -18,11 +29,11 @@
       </header>
 
       <nav class="menu" aria-label="Chức năng">
-        <button type="button" data-view="arrivals" aria-current="page">Xe sắp tới</button>
-        <button type="button" data-view="map">Bản đồ</button>
-        <button type="button" data-view="search">Tìm điểm</button>
-        <button type="button" data-view="favorites" id="favorites-nav">Yêu thích</button>
-        <button type="button" data-view="route">Lộ trình</button>
+        <button type="button" data-view="arrivals" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-clock" /></svg><span>Xe sắp tới</span></button>
+        <button type="button" data-view="map"><svg class="icon" aria-hidden="true"><use href="#i-map" /></svg><span>Bản đồ</span></button>
+        <button type="button" data-view="search"><svg class="icon" aria-hidden="true"><use href="#i-search" /></svg><span>Tìm điểm</span></button>
+        <button type="button" data-view="favorites" id="favorites-nav"><svg class="icon" aria-hidden="true"><use href="#i-star" /></svg><span>Yêu thích</span></button>
+        <button type="button" data-view="route"><svg class="icon" aria-hidden="true"><use href="#i-route" /></svg><span>Lộ trình</span></button>
       </nav>
 
       <section class="panel watch view" id="watch" data-view="arrivals">
@@ -34,12 +45,8 @@
             <p class="meta" id="places"></p>
           </div>
           <div class="watch-actions">
-            <button id="favorite" type="button">Lưu điểm</button>
-            <label class="toggle">
-              <input id="auto" type="checkbox" checked />
-              <span>Tự làm mới</span>
-            </label>
-            <button id="refresh" type="button">Làm mới</button>
+            <button id="favorite" type="button" aria-label="Lưu điểm" title="Lưu điểm"><svg class="icon" aria-hidden="true"><use href="#i-star" /></svg></button>
+            <button id="refresh" type="button" aria-label="Làm mới" title="Làm mới"><svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg></button>
           </div>
         </div>
         <div id="routes" class="routes"></div>
@@ -96,7 +103,7 @@
             <span>Lộ trình VinBus</span>
             <input id="vinbus-code" placeholder="Ví dụ: E07" autocomplete="off" />
           </label>
-          <button id="vinbus-go" type="submit">Xem đường đi</button>
+          <button id="vinbus-go" type="submit"><span>Xem đường đi</span><svg class="icon" aria-hidden="true"><use href="#i-arrow" /></svg></button>
         </form>
         <div id="path" hidden>
           <p class="kicker" id="path-code"></p>

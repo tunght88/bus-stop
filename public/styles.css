@@ -24,6 +24,7 @@ body {
     radial-gradient(circle at top left, #fff8e4 0, transparent 36%),
     var(--paper);
   font-family: "Segoe UI", "Be Vietnam Pro", sans-serif;
+  font-size: 14px;
 }
 
 .wrap {
@@ -34,7 +35,7 @@ body {
 
 .mast h1 {
   margin: 6px 0 8px;
-  font-size: clamp(32px, 5vw, 46px);
+  font-size: clamp(24px, 4vw, 34px);
   letter-spacing: -0.04em;
   line-height: 1.05;
 }
@@ -76,6 +77,69 @@ body {
   font-weight: 700;
   white-space: nowrap;
   cursor: pointer;
+}
+
+.icon-sprite {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+.icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.menu button,
+#refresh,
+#favorite,
+#vinbus-go,
+.area-stop-popup button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.menu button {
+  position: relative;
+}
+
+.menu .count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--green);
+  color: #fff;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.menu .count[hidden] {
+  display: none;
+}
+
+#favorite.saved .icon {
+  fill: currentColor;
+}
+
+.favorite-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.area-stop-popup button .icon {
+  width: 15px;
+  height: 15px;
 }
 
 .menu button[aria-current="page"] {
@@ -252,7 +316,7 @@ button {
 
 .watch h2 {
   margin: 4px 0;
-  font-size: 28px;
+  font-size: 22px;
   letter-spacing: -0.03em;
 }
 
@@ -267,14 +331,6 @@ button {
   gap: 10px;
 }
 
-.toggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 14px;
-}
-
 #refresh,
 #favorite,
 .chip {
@@ -284,10 +340,29 @@ button {
   cursor: pointer;
 }
 
+/* Nút chỉ có icon: tròn, đủ lớn để bấm bằng ngón tay. */
 #refresh,
 #favorite {
-  padding: 10px 14px;
-  font-weight: 700;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  color: var(--ink);
+}
+
+#refresh .icon,
+#favorite .icon {
+  width: 20px;
+  height: 20px;
+}
+
+#refresh.loading .icon {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 #favorite.saved {
@@ -328,6 +403,8 @@ button {
 
 .buses {
   display: grid;
+  grid-auto-rows: max-content;
+  align-content: start;
   gap: 10px;
   margin-top: 12px;
 }
@@ -348,13 +425,13 @@ button {
 }
 
 .fleet header .route-badge {
-  min-height: 56px;
-  font-size: 22px;
+  min-height: 48px;
+  font-size: 18px;
 }
 
 .fleet header h3 {
   margin: 0 0 2px;
-  font-size: 16px;
+  font-size: 14px;
 }
 
 .fleet header p {
@@ -414,11 +491,11 @@ button {
 .route-badge {
   display: grid;
   place-items: center;
-  min-height: 64px;
+  min-height: 52px;
   border-radius: 14px;
   background: var(--yellow);
   color: var(--ink);
-  font-size: 26px;
+  font-size: 20px;
   font-weight: 800;
   letter-spacing: -0.04em;
 }
@@ -430,7 +507,7 @@ button {
 
 .bus h3 {
   margin: 0 0 4px;
-  font-size: 16px;
+  font-size: 14px;
 }
 
 .plate {
@@ -445,7 +522,7 @@ button {
 
 .eta strong {
   display: block;
-  font-size: 22px;
+  font-size: 18px;
   letter-spacing: -0.03em;
 }
 
@@ -513,7 +590,7 @@ button {
 
 .map-head h2 {
   margin: 0;
-  font-size: 22px;
+  font-size: 18px;
   letter-spacing: -0.03em;
 }
 
@@ -683,7 +760,7 @@ button {
 
 .path-panel h2 {
   margin: 4px 0;
-  font-size: 26px;
+  font-size: 20px;
   letter-spacing: -0.03em;
 }
 
@@ -787,8 +864,8 @@ button {
   }
 
   .mast h1 {
-    margin: 2px 0 10px;
-    font-size: 22px;
+    margin: 2px 0 8px;
+    font-size: 18px;
   }
 
   .lede {
@@ -804,9 +881,40 @@ button {
     background: var(--paper);
   }
 
+  /* Điện thoại: thanh menu kiểu tab, icon trên chữ nhỏ, đủ 5 mục trên một hàng. */
+  .menu {
+    gap: 4px;
+  }
+
   .menu button {
-    padding: 6px 12px;
-    font-size: 13px;
+    flex: 1 1 0;
+    min-width: 0;
+    flex-direction: column;
+    gap: 2px;
+    padding: 5px 2px;
+    border-radius: 12px;
+    font-size: 11px;
+  }
+
+  .menu button span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .menu .icon {
+    width: 20px;
+    height: 20px;
+  }
+
+  .menu .count {
+    position: absolute;
+    top: 2px;
+    right: 6px;
+    min-width: 16px;
+    padding: 0 4px;
+    font-size: 10px;
+    line-height: 16px;
   }
 
   .menu::before {
@@ -835,15 +943,18 @@ button {
     flex-direction: column;
   }
 
-  .watch-head,
   .bus {
     grid-template-columns: 1fr;
     display: grid;
   }
 
+  .watch-head {
+    gap: 10px;
+  }
+
   .watch h2,
   .path-panel h2 {
-    font-size: 20px;
+    font-size: 17px;
   }
 
   .map-panel {
@@ -861,22 +972,25 @@ button {
     font-size: 12px;
   }
 
-  .watch-actions,
   .eta {
     justify-content: flex-start;
     text-align: left;
   }
 
   .watch-actions {
-    width: 100%;
-    flex-wrap: wrap;
+    flex: none;
+    gap: 6px;
   }
 
   #favorite,
   #refresh,
-  .toggle,
   .favorite-remove {
     min-height: 44px;
+  }
+
+  #favorite,
+  #refresh {
+    width: 44px;
   }
 
   .favorite-remove {
