@@ -400,14 +400,8 @@ function renderGroupedBuses(target, buses, append = false) {
     head.setAttribute("role", "button");
     head.title = `Xem tuyến ${fleet} trên bản đồ`;
     head.setAttribute("aria-label", `Xem tuyến ${fleet} trên bản đồ`);
-    const openRoute = () => {
-      if (fleet !== "—" && state.routeFilter !== fleet) {
-        state.routeFilter = fleet;
-        renderRoutes();
-        renderBuses();
-      }
-      openMapFor(fleet);
-    };
+    // Không đổi bộ lọc của màn "Xe sắp tới": quay lại vẫn thấy như trước khi bấm.
+    const openRoute = () => openMapFor(fleet);
     head.addEventListener("click", openRoute);
     head.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") {
