@@ -952,6 +952,7 @@ function resetMapBuses() {
   state.mapFittedFor = "";
   state.mapFocus = "";
   state.mapFocused = "";
+  state.mapDataKey = "";
   state.routeSignature = "";
   state.busMarkers = new Map();
   state.stopMarker = null;
@@ -1072,7 +1073,7 @@ function mergeBusPositions(data) {
   for (const bus of data.buses || []) {
     const id = plateKey(bus.plate);
     if (!id || !Number.isFinite(Number(bus.lat)) || !Number.isFinite(Number(bus.lng))) continue;
-    state.busPositions.set(id, { ...bus, stale: false });
+    state.busPositions.set(id, { ...bus, stale: Boolean(bus.stale) });
     seen.add(id);
   }
   for (const missed of data.missed || []) {
@@ -1281,7 +1282,7 @@ function renderMap(data) {
       state.mapFittedFor = key;
       return;
     }
-    if ((data.mapFleet || "") === state.mapFleet) {
+    if (!data.fromCache && (data.mapFleet || "") === state.mapFleet) {
       // Đã có dữ liệu của tuyến mà vẫn không thấy xe: xe chưa có GPS.
       setMapStatus(`Xe ${formatPlate(state.mapFocus)} chưa có vị trí GPS, đang hiện cả tuyến.`);
       state.mapFocus = "";
@@ -1388,6 +1389,37 @@ function busIcon(look) {
   });
 }
 
+// Vị trí xe lần gần nhất (theo điểm + tuyến) giữ trong trình duyệt tối đa 5 phút:
+// mở lại bản đồ (kể cả sau khi tải lại trang) thì vẽ ngay, rồi mới hỏi vị trí mới.
+const MAP_CACHE_KEY = "bus-map-last";
+const MAP_CACHE_MS = 5 * 60 * 1000;
+const MAP_CACHE_SIZE = 8;
+
+function readMapCache(key) {
+  try {
+    const list = JSON.parse(localStorage.getItem(MAP_CACHE_KEY) || "[]");
+    const hit = Array.isArray(list) ? list.find((entry) => entry.key === key) : null;
+    return hit && Date.now() - hit.at < MAP_CACHE_MS ? hit.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeMapCache(key, data) {
+  try {
+    const list = JSON.parse(localStorage.getItem(MAP_CACHE_KEY) || "[]");
+    const next = [
+      { key, at: Date.now(), data },
+      ...(Array.isArray(list) ? list : []).filter(
+        (entry) => entry.key !== key && Date.now() - entry.at < MAP_CACHE_MS
+      ),
+    ].slice(0, MAP_CACHE_SIZE);
+    localStorage.setItem(MAP_CACHE_KEY, JSON.stringify(next));
+  } catch {
+    // Hết chỗ: bỏ qua, lần sau hỏi server như thường.
+  }
+}
+
 async function loadMap() {
   if (!state.stop) {
     setMapStatus("Hãy chọn một điểm dừng.");
@@ -1395,6 +1427,20 @@ async function loadMap() {
   }
   const currentKey = stopKey(state.stop);
   if (state.busStopKey !== currentKey) resetMapBuses();
+  const cacheKey = `${currentKey}|${state.mapFleet}`;
+  if (state.mapDataKey !== cacheKey) {
+    const cached = readMapCache(cacheKey);
+    if (cached) {
+      state.mapDataKey = cacheKey;
+      renderMap({
+        ...cached,
+        mapFleet: state.mapFleet,
+        fromCache: true,
+        buses: (cached.buses || []).map((bus) => ({ ...bus, stale: true })),
+      });
+      setMapStatus("Đang cập nhật vị trí xe…");
+    }
+  }
   const ticket = ++state.mapRequest;
   state.mapLoading = true;
   const params = stopParams(state.stop);
@@ -1410,6 +1456,8 @@ async function loadMap() {
     const data = await getJson(`/api/map?${params.toString()}`);
     if (ticket !== state.mapRequest) return;
     data.mapFleet = state.mapFleet;
+    state.mapDataKey = cacheKey;
+    if (stopKey(state.stop) === currentKey) writeMapCache(cacheKey, data);
     renderMap(data);
   } catch (error) {
     if (ticket !== state.mapRequest) return;
