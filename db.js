@@ -43,6 +43,9 @@ ALTER TABLE app_cache ENABLE ROW LEVEL SECURITY;
 
 let pool = null;
 let ready = null;
+let failedAt = 0;
+let lastError = null;
+const RETRY_MS = 60 * 1000;
 
 function hasDb() {
   return Boolean(DATABASE_URL);
@@ -65,12 +68,18 @@ function db() {
     });
     pool.on("error", (error) => console.log(`Lỗi kết nối DB: ${error.message}`));
   }
+  // Kết nối lỗi (sai mật khẩu, pooler chặn...) thì nghỉ 1 phút rồi mới thử lại:
+  // thử liên tục với mật khẩu sai sẽ khiến Supabase chặn luôn (ECIRCUITBREAKER).
+  if (!ready && Date.now() - failedAt < RETRY_MS) return Promise.reject(lastError);
   if (!ready) {
     ready = pool
       .query(SCHEMA)
       .then(() => pool)
       .catch((error) => {
         ready = null;
+        failedAt = Date.now();
+        lastError = error;
+        console.log(`Không kết nối được DB (${error.code || ""}): ${error.message}`);
         throw error;
       });
   }
