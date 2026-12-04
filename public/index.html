@@ -17,10 +17,19 @@
       <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66" /><path d="M20 4v5h-5" /></symbol>
       <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6" /></symbol>
       <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></symbol>
-      <symbol id="i-bus" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="14" rx="2" /><path d="M4 11h16M7 17v3M17 17v3M8 14h.01M16 14h.01" /></symbol>
+      <symbol id="i-logout" viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3" /><path d="M10 16l-4-4 4-4M6 12h10" /></symbol>
+      <symbol id="i-bus"viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="14" rx="2" /><path d="M4 11h16M7 17v3M17 17v3M8 14h.01M16 14h.01" /></symbol>
     </svg>
     <main class="wrap">
       <header class="mast">
+        <div class="account" id="account" hidden>
+          <div id="g-signin" class="g-signin"></div>
+          <div id="account-user" class="account-user" hidden>
+            <img id="account-avatar" alt="" referrerpolicy="no-referrer" />
+            <span id="account-name"></span>
+            <button id="logout" type="button" aria-label="Đăng xuất" title="Đăng xuất"><svg class="icon" aria-hidden="true"><use href="#i-logout" /></svg></button>
+          </div>
+        </div>
         <p class="eyebrow">bản đồ bus · Hà Nội</p>
         <h1>Xe sắp tới điểm dừng</h1>
         <p class="lede">
@@ -94,6 +103,7 @@
           <p>Kéo thả để sắp xếp</p>
         </div>
         <p id="favorites-empty" class="empty">Chưa có điểm yêu thích. Mở một điểm rồi bấm Lưu điểm.</p>
+        <p id="favorites-sync" class="meta sync-note" hidden></p>
         <ul id="favorite-list" class="favorite-list"></ul>
       </section>
 

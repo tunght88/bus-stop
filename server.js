@@ -4,6 +4,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
+const { handleAuth } = require("./auth.js");
 
 const PORT = Number(process.env.PORT) || 8787;
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -1863,6 +1864,12 @@ function serveStatic(res, reqUrl) {
 const server = http.createServer((req, res) => {
   const reqUrl = new URL(req.url, `http://127.0.0.1:${PORT}`);
   if (reqUrl.pathname.startsWith("/api/")) {
+    if (reqUrl.pathname === "/api/me" || reqUrl.pathname.startsWith("/api/me/") || reqUrl.pathname.startsWith("/api/auth/")) {
+      handleAuth(req, res, reqUrl).then((handled) => {
+        if (!handled) sendJson(res, 404, { error: "Không có API này." });
+      });
+      return;
+    }
     if (req.method !== "GET") {
       sendJson(res, 405, { error: "Chỉ hỗ trợ GET." });
       return;

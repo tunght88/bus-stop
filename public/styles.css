@@ -61,6 +61,63 @@ body {
   max-width: 46ch;
 }
 
+.mast {
+  position: relative;
+}
+
+.account {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 60%;
+}
+
+.account[hidden],
+.account [hidden] {
+  display: none;
+}
+
+.account-user {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.account-user img {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.account-user span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+#logout {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
+  flex: none;
+}
+
+.sync-note {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
 .menu {
   display: flex;
   gap: 8px;
@@ -859,7 +916,7 @@ button {
     padding-bottom: calc(8px + env(safe-area-inset-bottom));
   }
 
-  .wrap:has([data-view="map"]:not([hidden])) .mast {
+  .wrap:has(section[data-view="map"]:not([hidden])) .mast {
     display: none;
   }
 
@@ -869,6 +926,10 @@ button {
   }
 
   .lede {
+    display: none;
+  }
+
+  .account-user span {
     display: none;
   }
 

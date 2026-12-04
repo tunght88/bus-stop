@@ -6,3 +6,8 @@ services:
     region: singapore
     buildCommand: npm install
     startCommand: node server.js
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false

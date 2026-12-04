@@ -524,7 +524,157 @@ function loadFavorites() {
 
 function saveFavorites() {
   localStorage.setItem(FAVORITES_KEY, JSON.stringify(state.favorites));
+  queueFavoritesSync();
 }
+
+// ---- Tài khoản: đăng nhập Google, đồng bộ điểm yêu thích lên máy chủ ----
+const account = {
+  box: document.querySelector("#account"),
+  signin: document.querySelector("#g-signin"),
+  user: document.querySelector("#account-user"),
+  avatar: document.querySelector("#account-avatar"),
+  name: document.querySelector("#account-name"),
+  logout: document.querySelector("#logout"),
+  syncNote: document.querySelector("#favorites-sync"),
+  current: null,
+  clientId: "",
+  timer: 0,
+};
+
+async function sendJsonTo(url, method, payload) {
+  const res = await fetch(url, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    credentials: "same-origin",
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Lỗi ${res.status}`);
+  return data;
+}
+
+function queueFavoritesSync() {
+  if (!account.current) return;
+  clearTimeout(account.timer);
+  account.timer = setTimeout(pushFavorites, 600);
+}
+
+async function pushFavorites() {
+  if (!account.current) return;
+  try {
+    await sendJsonTo("/api/me/favorites", "PUT", { favorites: state.favorites });
+    setSyncNote(`Đã đồng bộ với tài khoản ${account.current.email}.`);
+  } catch (error) {
+    setSyncNote(`Chưa đồng bộ được: ${error.message}`);
+  }
+}
+
+function setSyncNote(text) {
+  account.syncNote.textContent = text;
+  account.syncNote.hidden = !text;
+}
+
+function mergeFavorites(server, local) {
+  const seen = new Set(server.map(stopKey));
+  return [...server, ...local.filter((stop) => !seen.has(stopKey(stop)))];
+}
+
+function applyAccount(user, favorites, mergeLocal) {
+  account.current = user;
+  account.user.hidden = !user;
+  account.signin.hidden = Boolean(user);
+  if (user) {
+    account.name.textContent = user.name;
+    account.name.title = user.email;
+    account.avatar.hidden = !user.picture;
+    if (user.picture) account.avatar.src = user.picture;
+    const server = Array.isArray(favorites) ? favorites.filter((stop) => stop && stop.name) : [];
+    const next = mergeLocal ? mergeFavorites(server, state.favorites) : server;
+    const changed = JSON.stringify(next) !== JSON.stringify(server);
+    state.favorites = next;
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify(state.favorites));
+    renderFavorites();
+    renderFavoriteButton();
+    if (changed) pushFavorites();
+    else setSyncNote(`Đã đồng bộ với tài khoản ${user.email}.`);
+  } else {
+    setSyncNote("");
+    renderGoogleButton();
+  }
+}
+
+function renderGoogleButton() {
+  if (!window.google?.accounts?.id || account.current) return;
+  account.signin.innerHTML = "";
+  google.accounts.id.renderButton(account.signin, {
+    type: window.innerWidth < 680 ? "icon" : "standard",
+    theme: "outline",
+    size: "medium",
+    text: "signin_with",
+    shape: "pill",
+    locale: "vi",
+  });
+}
+
+async function onGoogleCredential(response) {
+  try {
+    const data = await sendJsonTo("/api/auth/google", "POST", { credential: response.credential });
+    applyAccount(data.user, data.favorites, true);
+  } catch (error) {
+    setSyncNote(`Đăng nhập thất bại: ${error.message}`);
+    alert(`Đăng nhập thất bại: ${error.message}`);
+  }
+}
+
+function loadGoogleScript() {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true;
+    script.onload = resolve;
+    script.onerror = () => reject(new Error("Không tải được Google Sign-In."));
+    document.head.append(script);
+  });
+}
+
+async function initAccount() {
+  let config;
+  try {
+    config = await (await fetch("/api/auth/config")).json();
+  } catch {
+    return;
+  }
+  if (!config.enabled) return;
+  account.clientId = config.googleClientId;
+  account.box.hidden = false;
+  try {
+    const me = await (await fetch("/api/me", { credentials: "same-origin" })).json();
+    if (me.user) applyAccount(me.user, me.favorites, false);
+  } catch {
+    // Máy chủ DB lỗi: vẫn dùng yêu thích trong máy.
+  }
+  try {
+    await loadGoogleScript();
+    google.accounts.id.initialize({
+      client_id: account.clientId,
+      callback: onGoogleCredential,
+      ux_mode: "popup",
+    });
+    renderGoogleButton();
+  } catch (error) {
+    account.signin.textContent = error.message;
+  }
+}
+
+account.logout.addEventListener("click", async () => {
+  try {
+    await sendJsonTo("/api/auth/logout", "POST", {});
+  } catch {
+    // Vẫn coi như đã đăng xuất trên máy này.
+  }
+  window.google?.accounts?.id?.disableAutoSelect();
+  applyAccount(null);
+});
 
 function favoriteIndex(stop) {
   const key = stopKey(stop);
@@ -1713,3 +1863,4 @@ async function boot() {
 }
 
 boot();
+initAccount();
