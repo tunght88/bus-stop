@@ -791,7 +791,9 @@ function ensureMap() {
     state.map.invalidateSize();
     return state.map;
   }
-  state.map = L.map("map", { zoomControl: true }).setView([21.0278, 105.8342], 12);
+  // Vẽ điểm dừng, đường tuyến, đoạn tắc lên một canvas thay vì hàng trăm phần tử SVG:
+  // kéo/zoom bản đồ mượt hơn nhiều trên Chrome.
+  state.map = L.map("map", { zoomControl: true, preferCanvas: true }).setView([21.0278, 105.8342], 12);
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     attribution: "&copy; OpenStreetMap",
     maxZoom: 19,
@@ -828,6 +830,7 @@ async function renderAreaStops() {
   if (!map || !state.stopsLayer || state.view !== "map") return;
   if (map.getZoom() < STOPS_MIN_ZOOM) {
     state.stopsLayer.clearLayers();
+    state.stopMarkers = null;
     state.stopsSignature = "";
     return;
   }
@@ -851,21 +854,35 @@ async function renderAreaStops() {
   const signature = groups.map((group) => `${group.lat},${group.lng}`).sort().join("|") + `|${stopKey(state.stop)}`;
   if (signature === state.stopsSignature) return;
   state.stopsSignature = signature;
-  state.stopsLayer.clearLayers();
+  // Chỉ thêm điểm mới vào vùng nhìn và bỏ điểm đã ra ngoài; không vẽ lại cả lớp.
+  if (!state.stopMarkers || state.stopMarkersFor !== stopKey(state.stop)) {
+    state.stopsLayer.clearLayers();
+    state.stopMarkers = new Map();
+    state.stopMarkersFor = stopKey(state.stop);
+  }
+  const wanted = new Set();
   for (const group of groups) {
     if (isCurrentStop(group)) continue;
+    const key = group.id || `${group.lat},${group.lng}`;
+    wanted.add(key);
+    if (state.stopMarkers.has(key)) continue;
     const vinbusOnly = group.routes.length && group.routes.every((code) => BusPlaces.isVinbusRoute(code));
-    L.circleMarker([group.lat, group.lng], {
+    const marker = L.circleMarker([group.lat, group.lng], {
       radius: 6,
       color: vinbusOnly ? "#1f7a4d" : "#334155",
       weight: 2,
       fillColor: "#ffffff",
       fillOpacity: 0.95,
-      className: "area-stop",
     })
       .bindTooltip(group.name, { direction: "top" })
       .bindPopup(() => areaStopPopup(group))
       .addTo(state.stopsLayer);
+    state.stopMarkers.set(key, marker);
+  }
+  for (const [key, marker] of state.stopMarkers) {
+    if (wanted.has(key)) continue;
+    state.stopsLayer.removeLayer(marker);
+    state.stopMarkers.delete(key);
   }
 }
 

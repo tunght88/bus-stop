@@ -749,7 +749,6 @@ button {
   height: 100%;
   overflow: visible;
   color: var(--ink);
-  filter: drop-shadow(0 1px 1px rgba(23, 33, 28, 0.4));
 }
 
 .bus-pin b {
