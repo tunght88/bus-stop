@@ -255,15 +255,15 @@ async function handleAuth(req, res, reqUrl) {
          ON CONFLICT (google_sub) DO UPDATE
            SET email = EXCLUDED.email, name = EXCLUDED.name, picture = EXCLUDED.picture,
                last_login_at = now()
-         RETURNING id, email, name, picture, (xmax = 0) AS created`,
+         RETURNING id, email, name, picture, (created_at = last_login_at) AS created`,
         [info.sub, info.email, cleanText(info.name, 200), cleanText(info.picture, 500)]
       );
       const user = rows[0];
       const token = crypto.randomBytes(32).toString("base64url");
       await pg.query(
         `INSERT INTO app_sessions (token_hash, user_id, expires_at)
-         VALUES ($1, $2, now() + make_interval(days => $3))`,
-        [hashToken(token), user.id, SESSION_DAYS]
+         VALUES ($1, $2, $3::timestamptz)`,
+        [hashToken(token), user.id, new Date(Date.now() + SESSION_DAYS * 86400000).toISOString()]
       );
       await pg.query("DELETE FROM app_sessions WHERE expires_at < now()");
       send(
@@ -306,9 +306,11 @@ async function handleAuth(req, res, reqUrl) {
     }
   } catch (error) {
     const status = error.status || 500;
-    if (status >= 500) console.log(`Lỗi tài khoản: ${error.message}`);
+    if (status >= 500) console.log(`Lỗi tài khoản ${route}: ${error.code || ""} ${error.message}`);
+    // Chỉ lộ mã lỗi (vd 42883, 28P01, ECONNREFUSED), không lộ chi tiết DB.
+    const code = typeof error.code === "string" ? ` (mã ${error.code})` : "";
     send(res, status, {
-      error: error.status ? error.message : "Không kết nối được cơ sở dữ liệu.",
+      error: error.status ? error.message : `Lỗi cơ sở dữ liệu${code}.`,
     });
     return true;
   }
