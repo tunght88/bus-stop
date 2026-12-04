@@ -245,11 +245,11 @@ function renderStops(stops) {
     const item = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";
-    if (state.stop && state.stop.id === stop.id) button.setAttribute("aria-current", "true");
+    if (state.stop && stopKey(state.stop) === stopKey(stop)) button.setAttribute("aria-current", "true");
     const title = document.createElement("strong");
     title.textContent = stop.name;
     const detail = document.createElement("small");
-    detail.textContent = `${stop.street} · tuyến ${stop.routes.join(", ") || "—"}`;
+    detail.textContent = [stop.street, `tuyến ${stop.routes.join(", ") || "—"}`].filter(Boolean).join(" · ");
     button.append(title, detail);
     button.addEventListener("click", () => selectStop(stop));
     item.append(button);
@@ -261,8 +261,9 @@ function parseStops(payload) {
   const rows = payload?.dt?.Data;
   if (!Array.isArray(rows)) return [];
   return rows.map((row) => ({
-    id: String(row.ObjectID),
-    name: row.Name || row.PrivateName || `Điểm ${row.ObjectID}`,
+    // Trạm chỉ VinBus có (không có mã timbus): chọn theo tọa độ.
+    id: row.ObjectID != null && row.ObjectID !== "" ? String(row.ObjectID) : "",
+    name: row.Name || row.PrivateName || "Điểm dừng",
     street: row.Street || "",
     routes: String(row.FleetOver || "")
       .split(",")
@@ -297,14 +298,19 @@ function renderRoutes() {
     chip.type = "button";
     chip.className = `chip${state.routeFilter === route ? " active" : ""}`;
     chip.textContent = route;
+    chip.title = `Xem tuyến ${route} trên bản đồ`;
     chip.addEventListener("click", () => {
-      state.routeFilter = state.routeFilter === route ? "" : route;
+      state.routeFilter = route;
       renderRoutes();
       renderBuses();
-      if (state.routeFilter) {
-        vinbusInput.value = route;
-        loadVinbus(route);
+      // Mở tab Lộ trình sau đó sẽ tải tuyến này.
+      vinbusInput.value = route;
+      if (state.vinbusCode !== route) {
+        state.vinbusCode = route;
+        state.vinbusAnchor = "";
+        state.vinbus = null;
       }
+      openMapFor(route);
     });
     routesEl.append(chip);
   }
@@ -387,7 +393,18 @@ function renderGroupedBuses(target, buses, append = false) {
     const list = document.createElement("ul");
     for (const bus of items) {
       const item = document.createElement("li");
-      item.className = urgency(bus.seconds, bus.meters);
+      item.className = `${urgency(bus.seconds, bus.meters)} focusable`;
+      item.tabIndex = 0;
+      item.setAttribute("role", "button");
+      item.title = "Xem xe này trên bản đồ";
+      const focus = () => openMapFor(bus.fleet || "—", bus.plate);
+      item.addEventListener("click", focus);
+      item.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          focus();
+        }
+      });
       const plate = document.createElement("strong");
       plate.textContent = formatPlate(bus.plate);
       const eta = document.createElement("span");
@@ -893,6 +910,20 @@ function plateKey(plate) {
     .toUpperCase();
 }
 
+// Từ màn "Xe sắp tới": mở bản đồ chỉ hiện một tuyến; có biển số thì đưa bản đồ tới xe đó.
+function openMapFor(fleet, plate = "") {
+  if (state.busStopKey !== stopKey(state.stop)) resetMapBuses();
+  const fleets = mapFleetNames();
+  for (const bus of state.buses) fleets.add(bus.fleet || "—");
+  state.mapHidden = new Set([...fleets].filter((name) => name !== fleet));
+  state.mapFleet = fleet && fleet !== "—" ? fleet : "";
+  state.mapFocus = plate ? plateKey(plate) : "";
+  state.mapFocused = state.mapFocus;
+  state.mapFittedFor = "";
+  mapFleets.dataset.signature = "";
+  showView("map");
+}
+
 function resetMapBuses() {
   state.busPositions = new Map();
   state.routeLines = new Map();
@@ -900,6 +931,8 @@ function resetMapBuses() {
   state.mapFleet = "";
   state.busStopKey = stopKey(state.stop);
   state.mapFittedFor = "";
+  state.mapFocus = "";
+  state.mapFocused = "";
   state.routeSignature = "";
   state.busMarkers = new Map();
   state.stopMarker = null;
@@ -1217,8 +1250,26 @@ function renderMap(data) {
   } else {
     setMapStatus(`${shownBuses.length} xe${passedNote}${hidden}${kept} · cập nhật ${formatClock(new Date())}`);
   }
-  // Chỉ căn khung lần đầu cho mỗi điểm/tuyến; các lần cập nhật sau chỉ dời xe.
   const key = `${stopKey(state.stop)}|${state.mapFleet}`;
+  // Xe được chọn từ màn "Xe sắp tới": đưa bản đồ tới xe, mở thông tin xe.
+  if (state.mapFocus) {
+    const entry = state.busMarkers.get(state.mapFocus);
+    if (entry) {
+      map.stop();
+      map.setView(entry.marker.getLatLng(), Math.max(map.getZoom(), 16), { animate: false });
+      entry.marker.openPopup();
+      state.mapFocus = "";
+      state.mapFittedFor = key;
+      return;
+    }
+    if ((data.mapFleet || "") === state.mapFleet) {
+      // Đã có dữ liệu của tuyến mà vẫn không thấy xe: xe chưa có GPS.
+      setMapStatus(`Xe ${formatPlate(state.mapFocus)} chưa có vị trí GPS, đang hiện cả tuyến.`);
+      state.mapFocus = "";
+      state.mapFocused = "";
+    }
+  }
+  // Chỉ căn khung lần đầu cho mỗi điểm/tuyến; các lần cập nhật sau chỉ dời xe.
   if (points.length && (data.mapFleet || "") === state.mapFleet && state.mapFittedFor !== key) {
     map.fitBounds(points, { padding: [36, 36], maxZoom: 15 });
     state.mapFittedFor = key;
@@ -1272,7 +1323,8 @@ function drawBusMarker(id, bus, routes) {
   const along = line ? headingAlong(line.points, Number(bus.lat), Number(bus.lng)) : null;
   const deg = along == null ? Number(bus.deg) || 0 : along;
   const paint = directionPaint(bus.direction);
-  const extra = ` dir-${paint.kind}${bus.passed ? " passed" : ""}${bus.stale ? " stale" : ""}`;
+  const focused = state.mapFocused && id === state.mapFocused;
+  const extra = ` dir-${paint.kind}${bus.passed ? " passed" : ""}${bus.stale ? " stale" : ""}${focused ? " focused" : ""}`;
   const look = busMarker(bus.fleet, deg, extra);
   const eta = Number.isFinite(Number(bus.seconds)) ? formatEta(bus.seconds, bus.meters) : "";
   const where = [
@@ -1294,6 +1346,7 @@ function drawBusMarker(id, bus, routes) {
   const entry = state.busMarkers.get(id);
   if (entry) {
     entry.marker.setLatLng(latLng);
+    entry.marker.setZIndexOffset(focused ? 1000 : 0);
     if (entry.html !== look.html) {
       entry.marker.setIcon(busIcon(look));
       entry.html = look.html;
@@ -1301,7 +1354,9 @@ function drawBusMarker(id, bus, routes) {
     entry.marker.setPopupContent(popup);
     return;
   }
-  const marker = L.marker(latLng, { icon: busIcon(look) }).bindPopup(popup).addTo(state.mapMarkers);
+  const marker = L.marker(latLng, { icon: busIcon(look), zIndexOffset: focused ? 1000 : 0 })
+    .bindPopup(popup)
+    .addTo(state.mapMarkers);
   state.busMarkers.set(id, { marker, html: look.html });
 }
 

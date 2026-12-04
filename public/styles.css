@@ -798,6 +798,23 @@ button {
   opacity: 0.55;
 }
 
+/* Xe được chọn từ màn "Xe sắp tới" */
+.bus-pin.focused b {
+  box-shadow: 0 0 0 3px var(--ink), 0 0 0 7px rgba(240, 180, 41, 0.6), 0 2px 10px rgba(23, 33, 28, 0.35);
+  transform: scale(1.15);
+}
+
+.fleet li.focusable {
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.fleet li.focusable:hover,
+.fleet li.focusable:focus-visible {
+  background: var(--yellow-soft, rgba(240, 180, 41, 0.18));
+  outline: none;
+}
+
 .path-form {
   display: grid;
   grid-template-columns: 1fr auto;

@@ -1521,6 +1521,53 @@ function routeGeometry(routeId, opts) {
   }, opts);
 }
 
+// Danh sách trạm VinBus (để tìm theo tên): gom từ lộ trình mọi tuyến đã lưu.
+// Có trạm chỉ VinBus có (vd "Cầu Ánh Sáng" của SMC1), timbus không tìm ra.
+let vinbusStations = [];
+
+async function buildVinbusStations(routes) {
+  const byId = new Map();
+  const details = await pooled(routes.filter((row) => row && row.routeId != null), 6, (row) =>
+    routeGeometry(row.routeId).catch(() => null)
+  );
+  details.forEach((detail, index) => {
+    if (!detail) return;
+    const code = String(detail.routeNo || routes[index].routeNo || "").trim();
+    for (const stop of Array.isArray(detail.stations) ? detail.stations : []) {
+      const lat = Number(stop.lat);
+      const lng = Number(stop.lng);
+      if (stop.stationId == null || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      let entry = byId.get(stop.stationId);
+      if (!entry) {
+        const name = String(stop.stationName || "").trim();
+        const address = String(stop.stationAddress || "").trim();
+        entry = { name, address, lat, lng, routes: new Set(), folded: fold(`${name} ${address}`) };
+        byId.set(stop.stationId, entry);
+      }
+      if (code) entry.routes.add(code);
+    }
+  });
+  if (byId.size) vinbusStations = [...byId.values()];
+}
+
+function searchVinbusStations(query, exclude) {
+  const words = fold(query).split(/[^a-z0-9]+/).filter(Boolean);
+  if (!words.length) return [];
+  return vinbusStations
+    .filter((stop) => words.every((word) => stop.folded.includes(word)))
+    .filter((stop) => !exclude.has(fold(stop.name)))
+    .slice(0, 20)
+    .map((stop) => ({
+      ObjectType: 2,
+      ObjectID: "",
+      Name: stop.name,
+      Street: stop.address && stop.address !== stop.name ? stop.address : "",
+      FleetOver: [...stop.routes].sort((a, b) => a.localeCompare(b, "vi", { numeric: true })).join(","),
+      Geo: { Lat: stop.lat, Lng: stop.lng },
+      Source: "vinbus",
+    }));
+}
+
 // Đồng bộ định kỳ: danh mục điểm timbus, danh sách tuyến và lộ trình mọi tuyến VinBus.
 // stored() chỉ hỏi nguồn khi bản lưu đã quá 1 giờ, nên kiểm tra mỗi 10 phút là đủ.
 // Điểm gộp theo ô/điểm (tile, places) làm mới khi có người xem và bản lưu quá 1 giờ.
@@ -1542,6 +1589,7 @@ function syncStatic() {
       })
     );
     const catalog = catalogLast;
+    await buildVinbusStations(routes);
     if (Date.now() - started < 2000 && !failed) return; // mọi thứ còn mới, không hỏi nguồn
     console.log(
       `Đồng bộ dữ liệu cố định xong (${Math.round((Date.now() - started) / 1000)} s): ` +
@@ -1716,6 +1764,14 @@ async function searchStops(query) {
       data = await fetchStopSearch(relaxed);
       rows = stopRows(data);
     }
+  }
+
+  // Bổ sung trạm VinBus khớp tên mà timbus không có.
+  if (!vinbusStations.length) syncStatic();
+  const extra = searchVinbusStations(query, new Set(rows.map((row) => fold(row.Name || ""))));
+  if (extra.length) {
+    rows = [...rows, ...extra];
+    data = { ...(data || {}), dt: { ...(data?.dt || {}), Data: rows } };
   }
 
   const wantsVincomTower = folded.includes("vincom") && folded.includes("tower");
