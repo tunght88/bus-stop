@@ -794,10 +794,17 @@ function ensureMap() {
   // Vẽ điểm dừng, đường tuyến, đoạn tắc lên một canvas thay vì hàng trăm phần tử SVG:
   // kéo/zoom bản đồ mượt hơn nhiều trên Chrome.
   state.map = L.map("map", { zoomControl: true, preferCanvas: true }).setView([21.0278, 105.8342], 12);
-  // Nền Esri World Street Map: miễn phí, không cần key, tải qua CDN của ArcGIS.
-  L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
+  // Nền Esri xám nhạt (miễn phí, không cần key): đường phố không màu nên đường tuyến
+  // (xanh/cam) và đoạn tắc (đỏ/cam) nổi rõ. Lớp nhãn tên đường/phường chồng lên trên.
+  const esri = "https://services.arcgisonline.com/ArcGIS/rest/services/Canvas";
+  L.tileLayer(`${esri}/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}`, {
     attribution: "Tiles &copy; Esri &mdash; Esri, HERE, Garmin, USGS, OpenStreetMap contributors",
     maxZoom: 19,
+    maxNativeZoom: 16,
+  }).addTo(state.map);
+  L.tileLayer(`${esri}/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, {
+    maxZoom: 19,
+    maxNativeZoom: 16,
   }).addTo(state.map);
   state.routeLayer = L.layerGroup().addTo(state.map);
   state.trafficLayer = L.layerGroup().addTo(state.map);
