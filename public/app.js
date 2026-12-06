@@ -858,15 +858,22 @@ async function renderAreaStops() {
   const unique = new Map();
   for (const group of batches.flat()) unique.set(group.id || `${group.lat},${group.lng}`, group);
   const padded = bounds.pad(0.1);
-  const groups = [...unique.values()].filter((group) => padded.contains([group.lat, group.lng]));
-  const signature = groups.map((group) => `${group.lat},${group.lng}`).sort().join("|") + `|${stopKey(state.stop)}`;
+  // Đang xem một tuyến: chỉ hiện các điểm có tuyến đó dừng.
+  const fleet = String(state.mapFleet || "").toUpperCase();
+  const onFleet = (group) =>
+    !fleet || (group.routes || []).some((code) => String(code).toUpperCase() === fleet);
+  const groups = [...unique.values()].filter(
+    (group) => padded.contains([group.lat, group.lng]) && onFleet(group)
+  );
+  const layerKey = `${stopKey(state.stop)}|${fleet}`;
+  const signature = groups.map((group) => `${group.lat},${group.lng}`).sort().join("|") + `|${layerKey}`;
   if (signature === state.stopsSignature) return;
   state.stopsSignature = signature;
   // Chỉ thêm điểm mới vào vùng nhìn và bỏ điểm đã ra ngoài; không vẽ lại cả lớp.
-  if (!state.stopMarkers || state.stopMarkersFor !== stopKey(state.stop)) {
+  if (!state.stopMarkers || state.stopMarkersFor !== layerKey) {
     state.stopsLayer.clearLayers();
     state.stopMarkers = new Map();
-    state.stopMarkersFor = stopKey(state.stop);
+    state.stopMarkersFor = layerKey;
   }
   const wanted = new Set();
   for (const group of groups) {
@@ -1203,9 +1210,9 @@ function headingAlong(points, lat, lng) {
 
 function busMarker(fleet, deg, extra) {
   const label = String(fleet || "—");
-  const width = Math.max(34, Math.round(label.length * 7.5 + 14));
-  const height = 26;
-  const pad = 14;
+  const width = Math.max(26, Math.round(label.length * 6 + 10));
+  const height = 20;
+  const pad = 12;
   const boxW = width + pad * 2;
   const boxH = height + pad * 2;
   const a = width / 2;
@@ -1216,14 +1223,14 @@ function busMarker(fleet, deg, extra) {
   const reach = 1 / Math.sqrt((dirX * dirX) / (a * a) + (dirY * dirY) / (b * b));
   const cx = boxW / 2;
   const cy = boxH / 2;
-  const tip = reach + 11;
+  const tip = reach + 9;
   const edgeX = cx + reach * dirX;
   const edgeY = cy + reach * dirY;
   const tipX = cx + tip * dirX;
   const tipY = cy + tip * dirY;
-  const backX = tipX - dirX * 6;
-  const backY = tipY - dirY * 6;
-  const wing = 4.5;
+  const backX = tipX - dirX * 5;
+  const backY = tipY - dirY * 5;
+  const wing = 3.5;
   const perpX = -dirY;
   const perpY = dirX;
   const path = [
@@ -1672,6 +1679,7 @@ mapFleets.addEventListener("click", (event) => {
   if (sole !== state.mapFleet) {
     state.mapFleet = sole;
     loadMap();
+    scheduleAreaStops();
   }
 });
 

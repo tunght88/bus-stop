@@ -756,12 +756,12 @@ button {
   box-sizing: border-box;
   display: grid;
   place-items: center;
-  height: 26px;
+  height: 20px;
   border-radius: 999px;
   background: var(--yellow);
-  border: 2px solid #fff;
-  box-shadow: 0 2px 8px rgba(23, 33, 28, 0.25);
-  font-size: 12px;
+  border: 1.5px solid #fff;
+  box-shadow: 0 1px 5px rgba(23, 33, 28, 0.25);
+  font-size: 10px;
   line-height: 1;
   z-index: 1;
 }
