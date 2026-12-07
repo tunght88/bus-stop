@@ -933,15 +933,15 @@ button {
     padding: 12px 0 calc(16px + env(safe-area-inset-bottom));
   }
 
-  .wrap:has([data-view="arrivals"]:not([hidden])),
-  .wrap:has([data-view="route"]:not([hidden])) {
+  .wrap:has(section[data-view="arrivals"]:not([hidden])),
+  .wrap:has(section[data-view="route"]:not([hidden])) {
     min-height: 100dvh;
     display: flex;
     flex-direction: column;
     padding-bottom: calc(12px + env(safe-area-inset-bottom));
   }
 
-  .wrap:has([data-view="map"]:not([hidden])) {
+  .wrap:has(section[data-view="map"]:not([hidden])) {
     height: 100dvh;
     max-height: 100dvh;
     overflow: hidden;
@@ -1093,12 +1093,17 @@ button {
     min-width: 44px;
   }
 
-  .buses,
   .path-stops {
     flex: 1;
     min-height: 0;
     max-height: none;
     overflow: auto;
+  }
+
+  /* Danh sách xe sắp tới không cuộn riêng: cả trang cuộn. */
+  .buses {
+    flex: none;
+    overflow: visible;
   }
 
   .path-panel .buses {
