@@ -137,9 +137,43 @@ function mergePositions(previous, data) {
   return next;
 }
 
+// Không chọn tuyến: các xe gần điểm nhất. Chọn tuyến: hỏi riêng từng tuyến (thêm xe cả tuyến,
+// tình trạng tắc đường) rồi gộp lại; tuyến nào lỗi thì bỏ, lỗi hết mới báo lỗi.
+async function fetchBuses(stationId, lat, lng, fleets) {
+  if (!fleets.length) return live.mapBuses(stationId, lat, lng, "");
+  const results = await live.pooled(fleets, 2, (code) => live.mapBuses(stationId, lat, lng, code).catch(() => null));
+  const ok = results.filter(Boolean);
+  if (!ok.length) throw new Error("Không lấy được vị trí xe.");
+  const buses = new Map();
+  const routes = new Map();
+  const missed = [];
+  for (const part of ok) {
+    for (const bus of part.buses || []) {
+      const id = plateKey(bus.plate);
+      const old = buses.get(id);
+      if (!old || Number(bus.meters) < Number(old.meters)) buses.set(id, bus);
+    }
+    for (const route of part.routes || []) routes.set(`${route.routeId}|${route.direction}`, route);
+    missed.push(...(part.missed || []));
+  }
+  return {
+    lat: ok[0].lat,
+    lng: ok[0].lng,
+    total: buses.size,
+    buses: [...buses.values()].sort((a, b) => Number(a.seconds) - Number(b.seconds)),
+    routes: [...routes.values()],
+    missed,
+    traffic: ok.flatMap((part) => part.traffic || []),
+  };
+}
+
 export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
   const camera = useRef(null);
-  const [fleet, setFleet] = useState(focus?.fleet || "");
+  // Các tuyến đang chọn (mã viết hoa); rỗng = tất cả.
+  const [picked, setPicked] = useState(() => (focus?.fleet ? [String(focus.fleet).toUpperCase()] : []));
+  const fleet = picked.join(",");
+  const pickedSet = useMemo(() => new Set(picked), [picked]);
+  const shown = useCallback((code) => !pickedSet.size || pickedSet.has(String(code || "").toUpperCase()), [pickedSet]);
   const [positions, setPositions] = useState(() => new Map());
   const [data, setData] = useState(null);
   const [status, setStatus] = useState("");
@@ -161,7 +195,7 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
   // Màn Xe sắp tới chọn một tuyến/xe khác: đổi bộ lọc và xe cần tìm.
   useEffect(() => {
     if (!focus) return;
-    setFleet(focus.fleet || "");
+    setPicked(focus.fleet ? [String(focus.fleet).toUpperCase()] : []);
     focusPlate.current = plateKey(focus.plate);
     fitted.current = "";
   }, [focus]);
@@ -199,7 +233,7 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
     busy.current = true;
     const mine = ++ticket.current;
     try {
-      const result = await live.mapBuses(stop.id || "", hasPoint ? lat : NaN, hasPoint ? lng : NaN, fleet);
+      const result = await fetchBuses(stop.id || "", hasPoint ? lat : NaN, hasPoint ? lng : NaN, picked);
       if (mine !== ticket.current) return;
       result.mapFleet = fleet;
       lastData.set(key, { at: Date.now(), data: result });
@@ -215,7 +249,7 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
     } finally {
       if (mine === ticket.current) busy.current = false;
     }
-  }, [stop, fleet, key, hasPoint, lat, lng, apply]);
+  }, [stop, picked, fleet, key, hasPoint, lat, lng, apply]);
 
   // Đổi điểm: xóa xe cũ.
   useEffect(() => {
@@ -253,19 +287,19 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
   const routes = useMemo(() => {
     const out = [];
     for (const route of data?.routes || []) {
-      if (fleet && String(route.fleet).toUpperCase() !== fleet.toUpperCase()) continue;
+      if (!shown(route.fleet)) continue;
       const points = shapePoints(route.routeId, route.direction);
       if (points && points.length > 1) out.push({ ...route, points });
     }
     return out;
     // shapeTick: hình lộ trình vừa tải xong.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, fleet, shapeTick]);
+  }, [data, shown, shapeTick]);
 
   const buses = useMemo(() => {
     const list = [];
     for (const [id, bus] of positions) {
-      if (fleet && String(bus.fleet).toUpperCase() !== fleet.toUpperCase()) continue;
+      if (!shown(bus.fleet)) continue;
       if (hasPoint && metersBetween(lat, lng, Number(bus.lat), Number(bus.lng)) > FAR_METERS) continue;
       const line =
         routes.find((route) => String(route.routeId) === String(bus.routeId) && Number(route.direction) === Number(bus.direction)) ||
@@ -274,8 +308,9 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
       list.push({ ...bus, id, heading: along == null ? Number(bus.deg) || 0 : along });
     }
     return list.sort((a, b) => Number(a.seconds) - Number(b.seconds));
-  }, [positions, fleet, routes, hasPoint, lat, lng]);
+  }, [positions, shown, routes, hasPoint, lat, lng]);
 
+  // Số xe chỉ biết chắc cho các tuyến vừa hỏi (tất cả khi không chọn, hoặc các tuyến đang chọn).
   const fleetCounts = useMemo(() => {
     const counts = new Map();
     for (const code of stop?.routes || []) counts.set(String(code), 0);
@@ -283,10 +318,13 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
       const code = String(bus.fleet || "—");
       counts.set(code, (counts.get(code) || 0) + 1);
     }
-    return sortRoutes([...counts.keys()]).map((code) => ({ code, count: counts.get(code) }));
-  }, [stop, positions]);
+    return sortRoutes([...counts.keys()]).map((code) => ({
+      code,
+      count: shown(code) ? counts.get(code) : null,
+    }));
+  }, [stop, positions, shown]);
 
-  const traffic = data && fleet && data.mapFleet === fleet ? data.traffic : null;
+  const traffic = data && picked.length && data.mapFleet === fleet ? data.traffic : null;
 
   const routeShapes = useMemo(
     () => ({
@@ -322,10 +360,10 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
   // Điểm dừng lân cận (dữ liệu trong máy) khi phóng to đủ gần.
   const areaStops = useMemo(() => {
     if (!view || view.zoom < STOPS_MIN_ZOOM) return [];
-    return stopsInBounds(view.bounds, fleet).filter(
+    return stopsInBounds(view.bounds, picked).filter(
       (item) => !(stop && ((stop.id && item.id === stop.id) || metersBetween(lat, lng, item.lat, item.lng) < 10))
     );
-  }, [view, fleet, stop, lat, lng]);
+  }, [view, picked, stop, lat, lng]);
 
   const stopShapes = useMemo(
     () => ({
@@ -382,8 +420,12 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
     }
   }, [data, buses, fleet, key, hasPoint, lat, lng, onFocusDone]);
 
+  // Bấm chip để bật/tắt từng tuyến; "Tất cả" bỏ chọn hết.
   const pickFleet = (code) => {
-    setFleet((current) => (current === code ? "" : code));
+    const want = String(code || "").toUpperCase();
+    setPicked((current) =>
+      !want ? [] : current.includes(want) ? current.filter((item) => item !== want) : [...current, want].sort((a, b) => a.localeCompare(b, "vi", { numeric: true }))
+    );
     setSelected(null);
     fitted.current = "";
   };
@@ -432,7 +474,7 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
       : !buses.length
         ? `Chưa có xe GPS gần điểm này · ${status}`
         : [
-            !fleet && total > buses.length ? `${buses.length}/${total} xe gần nhất` : `${buses.length} xe`,
+            !picked.length && total > buses.length ? `${buses.length}/${total} xe gần nhất` : `${buses.length} xe`,
             passed ? `${passed} đã qua điểm` : "",
             jams ? `${jams} đoạn tắc` : "",
             slows ? `${slows} đoạn chậm` : "",
@@ -451,12 +493,12 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
           {stop.name}
         </Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips}>
-          <FleetChip label="Tất cả" active={!fleet} onPress={() => pickFleet("")} />
+          <FleetChip label="Tất cả" active={!picked.length} onPress={() => pickFleet("")} />
           {fleetCounts.map(({ code, count }) => (
             <FleetChip
               key={code}
-              label={`${code} · ${count}`}
-              active={fleet.toUpperCase() === code.toUpperCase()}
+              label={count == null ? code : `${code} · ${count}`}
+              active={pickedSet.has(code.toUpperCase())}
               onPress={() => pickFleet(code)}
             />
           ))}

@@ -173,16 +173,16 @@ export function stopsNear(lat, lng, maxMeters = 600, limit = 30) {
   return out.sort((a, b) => a.meters - b.meters).slice(0, limit);
 }
 
-// Điểm dừng (đã gộp) trong khung nhìn bản đồ [tây, nam, đông, bắc]; fleet: chỉ điểm có tuyến này.
-export function stopsInBounds(bounds, fleet = "", limit = 400) {
+// Điểm dừng (đã gộp) trong khung nhìn bản đồ [tây, nam, đông, bắc]; fleets: chỉ điểm có một trong các tuyến này.
+export function stopsInBounds(bounds, fleets = [], limit = 400) {
   if (!index || !Array.isArray(bounds)) return [];
   const [west, south, east, north] = bounds.map(Number);
   const rows = [Math.floor(south / TILE_DEG), Math.floor(north / TILE_DEG)];
   const cols = [Math.floor(west / TILE_DEG), Math.floor(east / TILE_DEG)];
   if ((rows[1] - rows[0] + 1) * (cols[1] - cols[0] + 1) > 36) return [];
-  const want = String(fleet || "").toUpperCase();
+  const want = new Set((fleets || []).map((code) => String(code).toUpperCase()));
   const inside = (lat, lng) => lat >= south && lat <= north && lng >= west && lng <= east;
-  const onFleet = (routes) => !want || routes.some((code) => String(code).toUpperCase() === want);
+  const onFleet = (routes) => !want.size || routes.some((code) => want.has(String(code).toUpperCase()));
   const out = [];
   for (let row = rows[0]; row <= rows[1]; row += 1) {
     for (let col = cols[0]; col <= cols[1]; col += 1) {

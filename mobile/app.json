@@ -2,7 +2,7 @@
   "expo": {
     "name": "Bus Hà Nội",
     "slug": "bus-ha-noi",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -11,7 +11,7 @@
     },
     "android": {
       "package": "vn.busstop.hanoi",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "backgroundColor": "#F0B429",
         "foregroundImage": "./assets/android-icon-foreground.png",
