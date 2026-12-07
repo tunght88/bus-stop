@@ -1225,6 +1225,7 @@ async function mapBuses(stationId, lat, lng, fleet) {
       // Giữ các xe đã lấy được tại điểm đang chọn.
     }
   }
+  await freshenFromTimbus(shown, stationId, lat, lng).catch(() => {});
   shown.sort((a, b) => Number(a.seconds) - Number(b.seconds));
   const capped = wanted.size > nearest.length ? wanted.size : shown.length;
   return {
@@ -1238,6 +1239,96 @@ async function mapBuses(stationId, lat, lng, fleet) {
     keepAll: nearbyFailed,
     traffic,
   };
+}
+
+// ---- Vị trí xe theo timbus ----
+// GPS VinBus của xe Transerco chỉ đổi 30–90 giây một lần và đã trễ sẵn 30–50 giây; timbus
+// (nguồn của app Tìm Buýt) báo quãng đường còn lại tới điểm, đổi khoảng 5 giây một lần.
+// Với xe đang tới điểm: lùi đúng quãng đó trên đường lộ trình tính từ điểm để ra vị trí mới.
+const FRESH_TTL = 4000;
+const freshPartCache = new Map();
+
+function freshTimbusArrivals(stationId) {
+  const key = String(stationId);
+  const hit = freshPartCache.get(key);
+  if (hit && Date.now() - hit.at < FRESH_TTL) return hit.value;
+  const value = timbusArrivals(key);
+  if (freshPartCache.size > 500) freshPartCache.clear();
+  freshPartCache.set(key, { at: Date.now(), value });
+  value.catch(() => {
+    if (freshPartCache.get(key)?.value === value) freshPartCache.delete(key);
+  });
+  return value;
+}
+
+function bearingBetween(from, to) {
+  const rad = Math.PI / 180;
+  const dLng = (to[1] - from[1]) * rad;
+  const y = Math.sin(dLng) * Math.cos(to[0] * rad);
+  const x =
+    Math.cos(from[0] * rad) * Math.sin(to[0] * rad) -
+    Math.sin(from[0] * rad) * Math.cos(to[0] * rad) * Math.cos(dLng);
+  return ((Math.atan2(y, x) / rad) + 360) % 360;
+}
+
+// Điểm nằm trước trạm gần (lat,lng) đúng `metersBefore` mét theo đường lộ trình của chiều đó.
+function placeAlongRoute(detail, direction, lat, lng, metersBefore) {
+  const stops = (Array.isArray(detail?.stations) ? detail.stations : [])
+    .filter((stop) => stop.stationDirection === Number(direction))
+    .sort((a, b) => a.stationOrder - b.stationOrder);
+  const here = anchorIndex(stops, lat, lng);
+  if (here <= 0) return null;
+  // pathPoints của một trạm là đoạn đường đi tới trạm đó.
+  const line = [];
+  for (let index = 1; index <= here; index += 1) {
+    for (const point of parsePathPoints(stops[index].pathPoints)) {
+      const last = line[line.length - 1];
+      if (!last || last[0] !== point[0] || last[1] !== point[1]) line.push(point);
+    }
+  }
+  if (line.length < 2) return null;
+  let left = metersBefore;
+  for (let index = line.length - 1; index > 0; index -= 1) {
+    const to = line[index];
+    const from = line[index - 1];
+    const length = metersBetween(from[0], from[1], to[0], to[1]);
+    if (!Number.isFinite(length) || length <= 0) continue;
+    if (left <= length) {
+      const part = 1 - left / length;
+      return {
+        lat: Math.round((from[0] + (to[0] - from[0]) * part) * 1e6) / 1e6,
+        lng: Math.round((from[1] + (to[1] - from[1]) * part) * 1e6) / 1e6,
+        deg: Math.round(bearingBetween(from, to)),
+      };
+    }
+    left -= length;
+  }
+  return null;
+}
+
+async function freshenFromTimbus(buses, stationId, lat, lng) {
+  if (!/^\d+$/.test(String(stationId || "")) || !buses.length) return;
+  const rows = await freshTimbusArrivals(stationId);
+  const byPlate = new Map(rows.map((row) => [plateKey(row.BienKiemSoat), row]));
+  await pooled(buses, 4, async (bus) => {
+    if (bus.passed || bus.routeId == null) return;
+    const row = byPlate.get(plateKey(bus.plate));
+    const meters = Number(row?.PartRemained);
+    if (!row || !Number.isFinite(meters) || meters < 0 || meters > 20000) return;
+    if (String(row.Fleet || "").toUpperCase() !== String(bus.fleet || "").toUpperCase()) return;
+    const detail = await routeGeometry(bus.routeId).catch(() => null);
+    const spot = placeAlongRoute(detail, bus.direction, lat, lng, meters);
+    if (!spot) return;
+    // Lệch quá xa GPS (sai chiều/sai đường) thì giữ GPS.
+    if (!bus.approx && metersBetween(spot.lat, spot.lng, bus.lat, bus.lng) > 2500) return;
+    bus.lat = spot.lat;
+    bus.lng = spot.lng;
+    bus.deg = spot.deg;
+    bus.meters = Math.round(meters);
+    if (Number.isFinite(Number(row.TimeRemained))) bus.seconds = Number(row.TimeRemained);
+    bus.approx = false;
+    bus.source = "timbus";
+  });
 }
 
 function nudgeStop(lat, lng, index) {
