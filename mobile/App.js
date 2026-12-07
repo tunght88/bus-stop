@@ -18,10 +18,18 @@ import * as Location from "expo-location";
 import { live, loadBundle, searchStops, stopsNear } from "./src/data";
 import { clock, formatMeters, formatPlate, formatSeconds, sortRoutes } from "./src/format";
 import { colors } from "./src/theme";
+import MapScreen from "./src/MapScreen";
 
 const REFRESH_MS = 15000;
 const STOP_KEY = "bus-stop";
 const FAVORITES_KEY = "bus-favorites";
+
+const TITLES = {
+  arrivals: "Xe sắp tới điểm dừng",
+  map: "Xe trên bản đồ",
+  search: "Tìm điểm dừng",
+  favorites: "Điểm đã lưu",
+};
 
 const sameStop = (a, b) =>
   Boolean(a && b) &&
@@ -41,6 +49,7 @@ function Main() {
   const [tab, setTab] = useState("arrivals");
   const [stop, setStop] = useState(null);
   const [favorites, setFavorites] = useState([]);
+  const [mapFocus, setMapFocus] = useState(null); // { fleet, plate } từ màn Xe sắp tới
 
   useEffect(() => {
     (async () => {
@@ -58,8 +67,14 @@ function Main() {
       .catch((error) => setBundleError(error.message || "Không tải được danh sách điểm dừng."));
   }, []);
 
+  const openMap = useCallback((fleet = "", plate = "") => {
+    setMapFocus({ fleet, plate });
+    setTab("map");
+  }, []);
+
   const chooseStop = useCallback((next) => {
     setStop(next);
+    setMapFocus(null);
     setTab("arrivals");
     AsyncStorage.setItem(STOP_KEY, JSON.stringify(next)).catch(() => {});
   }, []);
@@ -81,11 +96,20 @@ function Main() {
       <StatusBar style="dark" />
       <View style={styles.header}>
         <Text style={styles.kicker}>BẢN ĐỒ BUS · HÀ NỘI</Text>
-        <Text style={styles.title}>Xe sắp tới điểm dừng</Text>
+        <Text style={styles.title}>{TITLES[tab]}</Text>
       </View>
       <View style={styles.body}>
         {tab === "arrivals" && (
-          <Arrivals stop={stop} isFavorite={isFavorite} onFavorite={() => stop && toggleFavorite(stop)} onSearch={() => setTab("search")} />
+          <Arrivals
+            stop={stop}
+            isFavorite={isFavorite}
+            onFavorite={() => stop && toggleFavorite(stop)}
+            onSearch={() => setTab("search")}
+            onMap={openMap}
+          />
+        )}
+        {tab === "map" && (
+          <MapScreen stop={stop} focus={mapFocus} onFocusDone={() => setMapFocus(null)} onPickStop={chooseStop} />
         )}
         {tab === "search" && (
           <Search ready={ready} error={bundleError} onPick={chooseStop} />
@@ -96,6 +120,7 @@ function Main() {
       </View>
       <View style={styles.tabs}>
         <TabButton label="Xe sắp tới" active={tab === "arrivals"} onPress={() => setTab("arrivals")} />
+        <TabButton label="Bản đồ" active={tab === "map"} onPress={() => setTab("map")} />
         <TabButton label="Tìm điểm" active={tab === "search"} onPress={() => setTab("search")} />
         <TabButton label={`Yêu thích (${favorites.length})`} active={tab === "favorites"} onPress={() => setTab("favorites")} />
       </View>
@@ -126,7 +151,7 @@ function groupByFleet(rows) {
   );
 }
 
-function Arrivals({ stop, isFavorite, onFavorite, onSearch }) {
+function Arrivals({ stop, isFavorite, onFavorite, onSearch, onMap }) {
   const [data, setData] = useState(null);
   const [status, setStatus] = useState("");
   const [loading, setLoading] = useState(false);
@@ -222,13 +247,13 @@ function Arrivals({ stop, isFavorite, onFavorite, onSearch }) {
         </Text>
       ) : null}
       {groupByFleet(rows).map((group) => (
-        <FleetCard key={group.fleet} group={group} />
+        <FleetCard key={group.fleet} group={group} onMap={onMap} />
       ))}
       {depot.length ? (
         <View style={styles.depot}>
           <Text style={styles.depotTitle}>Xe sắp về bến — quay đầu sẽ qua điểm này</Text>
           {groupByFleet(depot).map((group) => (
-            <FleetCard key={`depot-${group.fleet}`} group={group} />
+            <FleetCard key={`depot-${group.fleet}`} group={group} onMap={onMap} />
           ))}
         </View>
       ) : null}
@@ -244,11 +269,16 @@ function Chip({ label, active, onPress }) {
   );
 }
 
-function FleetCard({ group }) {
+// Bấm đầu thẻ: xem cả tuyến trên bản đồ; bấm một xe: đưa bản đồ tới xe đó.
+function FleetCard({ group, onMap }) {
   const first = group.buses[0];
   return (
     <View style={styles.fleet}>
-      <View style={styles.fleetHead}>
+      <Pressable
+        onPress={() => onMap?.(group.fleet)}
+        style={({ pressed }) => [styles.fleetHead, pressed && styles.pressed]}
+        accessibilityLabel={`Xem tuyến ${group.fleet} trên bản đồ`}
+      >
         <View style={styles.badge}>
           <Text style={styles.badgeText}>{group.fleet}</Text>
         </View>
@@ -260,16 +290,21 @@ function FleetCard({ group }) {
             {group.buses.length} xe · gần nhất {formatSeconds(first.TimeRemained)}
           </Text>
         </View>
-      </View>
+        <Text style={styles.mapLink}>Bản đồ ›</Text>
+      </Pressable>
       {group.buses.map((bus, index) => {
         const soon = Number(bus.TimeRemained) < 180;
         return (
-          <View key={`${bus.BienKiemSoat}-${index}`} style={[styles.busRow, soon && styles.busSoon]}>
+          <Pressable
+            key={`${bus.BienKiemSoat}-${index}`}
+            onPress={() => onMap?.(group.fleet, bus.BienKiemSoat)}
+            style={({ pressed }) => [styles.busRow, soon && styles.busSoon, pressed && styles.pressed]}
+          >
             <Text style={styles.plate}>{formatPlate(bus.BienKiemSoat)}</Text>
             <Text style={styles.eta}>
               {[formatSeconds(bus.TimeRemained), formatMeters(bus.PartRemained)].filter(Boolean).join(" · ")}
             </Text>
-          </View>
+          </Pressable>
         );
       })}
     </View>
@@ -403,7 +438,9 @@ const styles = StyleSheet.create({
   tabs: { flexDirection: "row", gap: 6, padding: 8, borderTopWidth: 1, borderColor: colors.line, backgroundColor: colors.paper },
   tab: { flex: 1, paddingVertical: 10, borderRadius: 12, alignItems: "center", backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line },
   tabActive: { backgroundColor: colors.ink, borderColor: colors.ink },
-  tabText: { fontSize: 13, fontWeight: "600", color: colors.ink },
+  tabText: { fontSize: 12, fontWeight: "600", color: colors.ink },
+  mapLink: { fontSize: 12, fontWeight: "700", color: "#1d4ed8" },
+  pressed: { opacity: 0.6 },
   tabTextActive: { color: "#fff" },
   scroll: { padding: 12, paddingBottom: 24, gap: 10 },
   card: { backgroundColor: colors.card, borderRadius: 16, borderWidth: 1, borderColor: colors.line, padding: 14 },

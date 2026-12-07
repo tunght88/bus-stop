@@ -1,0 +1,737 @@
+// Màn Bản đồ: xe đang chạy quanh điểm dừng, đường tuyến, đoạn tắc, điểm dừng lân cận.
+// Giống màn bản đồ của web (public/app.js: renderMap, drawBusMarker, drawTraffic, renderAreaStops).
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Camera, GeoJSONSource, Layer, Map as MapView, Marker } from "@maplibre/maplibre-react-native";
+import places from "../shared/public/places";
+import { live, stopsInBounds } from "./data";
+import { clock, formatMeters, formatPlate, formatSeconds, sortRoutes } from "./format";
+import { colors } from "./theme";
+
+const REFRESH_MS = 8000;
+const STOPS_MIN_ZOOM = 15;
+const FAR_METERS = 30000;
+const CACHE_MS = 5 * 60 * 1000;
+
+// Nền Esri xám nhạt (miễn phí, không cần key): đường tuyến và đoạn tắc nổi rõ.
+const ESRI = "https://services.arcgisonline.com/ArcGIS/rest/services/Canvas";
+const MAP_STYLE = {
+  version: 8,
+  sources: {
+    base: {
+      type: "raster",
+      tiles: [`${ESRI}/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}`],
+      tileSize: 256,
+      maxzoom: 16,
+      attribution: "Tiles © Esri — Esri, HERE, Garmin, USGS, OpenStreetMap contributors",
+    },
+    labels: {
+      type: "raster",
+      tiles: [`${ESRI}/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}`],
+      tileSize: 256,
+      maxzoom: 16,
+    },
+  },
+  layers: [
+    { id: "paper", type: "background", paint: { "background-color": "#ecebe6" } },
+    { id: "base", type: "raster", source: "base" },
+    { id: "labels", type: "raster", source: "labels" },
+  ],
+};
+
+const TRAFFIC = {
+  jam: { color: "#d64545", label: "Tắc" },
+  slow: { color: "#f08c00", label: "Chậm" },
+};
+
+function directionPaint(direction) {
+  return Number(direction) === 1
+    ? { line: "#c2410c", label: "Lộ trình về", fill: "#f59e0b", text: "#1c1917", arrow: "#b45309" }
+    : { line: "#1d4ed8", label: "Lộ trình đi", fill: "#0ea5e9", text: "#fff", arrow: "#0369a1" };
+}
+const PASSED = { fill: "#7c3aed", text: "#fff", arrow: "#6d28d9" };
+
+const EMPTY = { type: "FeatureCollection", features: [] };
+
+// Vị trí xe gần nhất theo điểm + tuyến: mở lại bản đồ thì vẽ ngay rồi mới hỏi vị trí mới.
+const lastData = new Map();
+// Hình lộ trình theo routeId (giữ trong phiên; data.js đã giữ chi tiết tuyến 1 ngày).
+const shapes = new Map();
+const shapePending = new Set();
+
+function plateKey(plate) {
+  return String(plate || "").replace(/[^0-9A-Za-z]/g, "").toUpperCase();
+}
+
+function stopKey(stop) {
+  return stop ? `${stop.id || ""}|${stop.lat}|${stop.lng}` : "";
+}
+
+function metersBetween(lat1, lng1, lat2, lng2) {
+  const rad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * rad;
+  const dLng = (lng2 - lng1) * rad;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.sqrt(a));
+}
+
+function compassBearing(lat1, lng1, lat2, lng2) {
+  const p1 = (lat1 * Math.PI) / 180;
+  const p2 = (lat2 * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const y = Math.sin(dLng) * Math.cos(p2);
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dLng);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+// Hướng xe theo đoạn lộ trình gần nhất (GPS deg hay sai khi xe đứng yên).
+function headingAlong(points, lat, lng) {
+  if (!Array.isArray(points) || points.length < 2) return null;
+  const k = Math.cos((lat * Math.PI) / 180);
+  const project = (a, b) => [((b * Math.PI) / 180) * 6371000 * k, ((a * Math.PI) / 180) * 6371000];
+  const [px, py] = project(lat, lng);
+  let best = Infinity;
+  let angle = null;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const [ax, ay] = project(points[i][0], points[i][1]);
+    const [bx, by] = project(points[i + 1][0], points[i + 1][1]);
+    const dx = bx - ax;
+    const dy = by - ay;
+    const length = dx * dx + dy * dy;
+    if (length < 1) continue;
+    const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / length));
+    const distance = Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+    if (distance < best) {
+      best = distance;
+      angle = compassBearing(points[i][0], points[i][1], points[i + 1][0], points[i + 1][1]);
+    }
+  }
+  return best <= 300 ? angle : null;
+}
+
+const toLngLat = (points) => points.map(([lat, lng]) => [lng, lat]);
+
+function shapePoints(routeId, direction) {
+  const shape = shapes.get(String(routeId));
+  const side = shape?.directions?.find((item) => Number(item.direction) === Number(direction));
+  return side?.points || null;
+}
+
+// Gộp vị trí mới với vị trí cũ: xe tạm mất tín hiệu vẫn giữ (mờ) thay vì biến mất.
+function mergePositions(previous, data) {
+  const next = new Map();
+  const seen = new Set();
+  for (const bus of data.buses || []) {
+    const id = plateKey(bus.plate);
+    if (!id || !Number.isFinite(Number(bus.lat)) || !Number.isFinite(Number(bus.lng))) continue;
+    next.set(id, { ...bus, stale: Boolean(bus.stale) });
+    seen.add(id);
+  }
+  for (const missed of data.missed || []) {
+    const id = plateKey(missed.plate);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const old = previous.get(id);
+    if (old) next.set(id, { ...old, stale: true });
+  }
+  return next;
+}
+
+export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
+  const camera = useRef(null);
+  const [fleet, setFleet] = useState(focus?.fleet || "");
+  const [positions, setPositions] = useState(() => new Map());
+  const [data, setData] = useState(null);
+  const [status, setStatus] = useState("");
+  const [shapeTick, setShapeTick] = useState(0);
+  const [view, setView] = useState(null);
+  const [selected, setSelected] = useState(null); // { kind: "bus", id } | { kind: "stop", stop }
+  const fitted = useRef("");
+  const focusPlate = useRef(plateKey(focus?.plate));
+  const busy = useRef(false);
+  const ticket = useRef(0);
+  const positionsRef = useRef(positions);
+  positionsRef.current = positions;
+
+  const lat = Number(stop?.lat);
+  const lng = Number(stop?.lng);
+  const hasPoint = Number.isFinite(lat) && Number.isFinite(lng);
+  const key = `${stopKey(stop)}|${fleet}`;
+
+  // Màn Xe sắp tới chọn một tuyến/xe khác: đổi bộ lọc và xe cần tìm.
+  useEffect(() => {
+    if (!focus) return;
+    setFleet(focus.fleet || "");
+    focusPlate.current = plateKey(focus.plate);
+    fitted.current = "";
+  }, [focus]);
+
+  const apply = useCallback(
+    (result, fromCache) => {
+      setData(result);
+      const merged = mergePositions(positionsRef.current, result);
+      if (fromCache) for (const [id, bus] of merged) merged.set(id, { ...bus, stale: true });
+      setPositions(merged);
+      // Tải hình lộ trình còn thiếu.
+      for (const route of result.routes || []) {
+        const id = String(route.routeId);
+        if (shapes.has(id) || shapePending.has(id)) continue;
+        shapePending.add(id);
+        live
+          .routeShape(route.routeId)
+          .then((shape) => {
+            shapes.set(id, shape);
+            setShapeTick((n) => n + 1);
+          })
+          .catch(() => {})
+          .finally(() => shapePending.delete(id));
+      }
+    },
+    []
+  );
+
+  const load = useCallback(async () => {
+    if (!stop || busy.current) return;
+    if (!stop.id && !hasPoint) {
+      setStatus("Điểm này chưa có tọa độ để vẽ bản đồ.");
+      return;
+    }
+    busy.current = true;
+    const mine = ++ticket.current;
+    try {
+      const result = await live.mapBuses(stop.id || "", hasPoint ? lat : NaN, hasPoint ? lng : NaN, fleet);
+      if (mine !== ticket.current) return;
+      result.mapFleet = fleet;
+      lastData.set(key, { at: Date.now(), data: result });
+      apply(result, false);
+      setStatus(`cập nhật ${clock()}`);
+    } catch (error) {
+      if (mine !== ticket.current) return;
+      setStatus(
+        positionsRef.current.size
+          ? "Không hỏi được vị trí mới, đang giữ vị trí cũ."
+          : error.message || "Không lấy được vị trí xe."
+      );
+    } finally {
+      if (mine === ticket.current) busy.current = false;
+    }
+  }, [stop, fleet, key, hasPoint, lat, lng, apply]);
+
+  // Đổi điểm: xóa xe cũ.
+  useEffect(() => {
+    setPositions(new Map());
+    setData(null);
+    setSelected(null);
+    fitted.current = "";
+  }, [stop]);
+
+  useEffect(() => {
+    busy.current = false;
+    ticket.current += 1;
+    const cached = lastData.get(key);
+    if (cached && Date.now() - cached.at < CACHE_MS) {
+      apply(cached.data, true);
+      setStatus("Đang cập nhật vị trí xe…");
+    } else {
+      setStatus("Đang tải vị trí xe…");
+    }
+    load();
+    let timer = setInterval(load, REFRESH_MS);
+    const sub = AppState.addEventListener("change", (state) => {
+      clearInterval(timer);
+      if (state === "active") {
+        load();
+        timer = setInterval(load, REFRESH_MS);
+      }
+    });
+    return () => {
+      clearInterval(timer);
+      sub.remove();
+    };
+  }, [key, load, apply]);
+
+  const routes = useMemo(() => {
+    const out = [];
+    for (const route of data?.routes || []) {
+      if (fleet && String(route.fleet).toUpperCase() !== fleet.toUpperCase()) continue;
+      const points = shapePoints(route.routeId, route.direction);
+      if (points && points.length > 1) out.push({ ...route, points });
+    }
+    return out;
+    // shapeTick: hình lộ trình vừa tải xong.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, fleet, shapeTick]);
+
+  const buses = useMemo(() => {
+    const list = [];
+    for (const [id, bus] of positions) {
+      if (fleet && String(bus.fleet).toUpperCase() !== fleet.toUpperCase()) continue;
+      if (hasPoint && metersBetween(lat, lng, Number(bus.lat), Number(bus.lng)) > FAR_METERS) continue;
+      const line =
+        routes.find((route) => String(route.routeId) === String(bus.routeId) && Number(route.direction) === Number(bus.direction)) ||
+        routes.find((route) => route.fleet === bus.fleet);
+      const along = line ? headingAlong(line.points, Number(bus.lat), Number(bus.lng)) : null;
+      list.push({ ...bus, id, heading: along == null ? Number(bus.deg) || 0 : along });
+    }
+    return list.sort((a, b) => Number(a.seconds) - Number(b.seconds));
+  }, [positions, fleet, routes, hasPoint, lat, lng]);
+
+  const fleetCounts = useMemo(() => {
+    const counts = new Map();
+    for (const code of stop?.routes || []) counts.set(String(code), 0);
+    for (const bus of positions.values()) {
+      const code = String(bus.fleet || "—");
+      counts.set(code, (counts.get(code) || 0) + 1);
+    }
+    return sortRoutes([...counts.keys()]).map((code) => ({ code, count: counts.get(code) }));
+  }, [stop, positions]);
+
+  const traffic = data && fleet && data.mapFleet === fleet ? data.traffic : null;
+
+  const routeShapes = useMemo(
+    () => ({
+      type: "FeatureCollection",
+      features: routes.map((route) => ({
+        type: "Feature",
+        properties: { color: directionPaint(route.direction).line },
+        geometry: { type: "LineString", coordinates: toLngLat(route.points) },
+      })),
+    }),
+    [routes]
+  );
+
+  const { trafficShapes, jams, slows } = useMemo(() => {
+    const features = [];
+    let jam = 0;
+    let slow = 0;
+    for (const dir of traffic || []) {
+      for (const segment of dir.segments || []) {
+        if (!TRAFFIC[segment.level] || !Array.isArray(segment.points) || segment.points.length < 2) continue;
+        if (segment.level === "jam") jam += 1;
+        else slow += 1;
+        features.push({
+          type: "Feature",
+          properties: { color: TRAFFIC[segment.level].color },
+          geometry: { type: "LineString", coordinates: toLngLat(segment.points) },
+        });
+      }
+    }
+    return { trafficShapes: { type: "FeatureCollection", features }, jams: jam, slows: slow };
+  }, [traffic]);
+
+  // Điểm dừng lân cận (dữ liệu trong máy) khi phóng to đủ gần.
+  const areaStops = useMemo(() => {
+    if (!view || view.zoom < STOPS_MIN_ZOOM) return [];
+    return stopsInBounds(view.bounds, fleet).filter(
+      (item) => !(stop && ((stop.id && item.id === stop.id) || metersBetween(lat, lng, item.lat, item.lng) < 10))
+    );
+  }, [view, fleet, stop, lat, lng]);
+
+  const stopShapes = useMemo(
+    () => ({
+      type: "FeatureCollection",
+      features: areaStops.map((item, i) => ({
+        type: "Feature",
+        properties: { i, vinbus: item.routes.length > 0 && item.routes.every(places.isVinbusRoute) },
+        geometry: { type: "Point", coordinates: [item.lng, item.lat] },
+      })),
+    }),
+    [areaStops]
+  );
+
+  const here = useMemo(
+    () =>
+      hasPoint
+        ? { type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [lng, lat] } }] }
+        : EMPTY,
+    [hasPoint, lat, lng]
+  );
+
+  // Căn khung một lần cho mỗi điểm/tuyến; xe được chọn từ Xe sắp tới thì đưa bản đồ tới xe.
+  useEffect(() => {
+    if (!data || data.mapFleet !== fleet || !camera.current) return;
+    if (focusPlate.current) {
+      const bus = buses.find((item) => item.id === focusPlate.current);
+      if (bus) {
+        camera.current.easeTo({ center: [Number(bus.lng), Number(bus.lat)], zoom: 16, duration: 400 });
+        setSelected({ kind: "bus", id: bus.id });
+        focusPlate.current = "";
+        fitted.current = key;
+        onFocusDone?.();
+        return;
+      }
+      if (!busy.current) {
+        setStatus(`Xe ${formatPlate(focusPlate.current)} chưa có vị trí GPS, đang hiện cả tuyến.`);
+        focusPlate.current = "";
+        onFocusDone?.();
+      }
+    }
+    if (fitted.current === key) return;
+    const points = [];
+    if (hasPoint) points.push([lng, lat]);
+    for (const bus of buses) points.push([Number(bus.lng), Number(bus.lat)]);
+    if (!points.length) return;
+    fitted.current = key;
+    const lngs = points.map((p) => p[0]);
+    const lats = points.map((p) => p[1]);
+    const bounds = [Math.min(...lngs), Math.min(...lats), Math.max(...lngs), Math.max(...lats)];
+    if (bounds[2] - bounds[0] < 0.004 && bounds[3] - bounds[1] < 0.004) {
+      camera.current.easeTo({ center: [(bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2], zoom: 15, duration: 300 });
+    } else {
+      camera.current.fitBounds(bounds, { padding: { top: 60, right: 40, bottom: 60, left: 40 }, duration: 300 });
+    }
+  }, [data, buses, fleet, key, hasPoint, lat, lng, onFocusDone]);
+
+  const pickFleet = (code) => {
+    setFleet((current) => (current === code ? "" : code));
+    setSelected(null);
+    fitted.current = "";
+  };
+
+  const onRegion = useCallback((event) => {
+    const { zoom, bounds } = event.nativeEvent || {};
+    if (Number.isFinite(zoom) && Array.isArray(bounds)) setView({ zoom, bounds });
+  }, []);
+
+  // Bấm xe/điểm dừng có thể lan lên bản đồ: bỏ qua lần bấm bản đồ ngay sau đó.
+  const pressedAt = useRef(0);
+  const select = useCallback((next) => {
+    pressedAt.current = Date.now();
+    setSelected(next);
+  }, []);
+
+  const onStopPress = useCallback(
+    (event) => {
+      event.stopPropagation?.();
+      const feature = event.nativeEvent?.features?.[0];
+      const item = feature ? areaStops[Number(feature.properties?.i)] : null;
+      if (item) select({ kind: "stop", stop: item });
+    },
+    [areaStops, select]
+  );
+
+  const onMapPress = useCallback(() => {
+    if (Date.now() - pressedAt.current > 400) setSelected(null);
+  }, []);
+
+  if (!stop) {
+    return (
+      <View style={styles.empty}>
+        <Text style={styles.emptyText}>Hãy chọn một điểm dừng để xem xe trên bản đồ.</Text>
+      </View>
+    );
+  }
+
+  const stale = buses.filter((bus) => bus.stale).length;
+  const passed = buses.filter((bus) => bus.passed).length;
+  const total = Number(data?.total) || positions.size;
+  const summary = !data
+    ? status
+    : !hasPoint && !buses.length
+      ? "Điểm này chưa có tọa độ để vẽ bản đồ."
+      : !buses.length
+        ? `Chưa có xe GPS gần điểm này · ${status}`
+        : [
+            !fleet && total > buses.length ? `${buses.length}/${total} xe gần nhất` : `${buses.length} xe`,
+            passed ? `${passed} đã qua điểm` : "",
+            jams ? `${jams} đoạn tắc` : "",
+            slows ? `${slows} đoạn chậm` : "",
+            stale ? `giữ ${stale} vị trí cũ` : "",
+            status,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+
+  const selectedBus = selected?.kind === "bus" ? buses.find((bus) => bus.id === selected.id) : null;
+
+  return (
+    <View style={styles.wrap}>
+      <View style={styles.top}>
+        <Text style={styles.title} numberOfLines={1}>
+          {stop.name}
+        </Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips}>
+          <FleetChip label="Tất cả" active={!fleet} onPress={() => pickFleet("")} />
+          {fleetCounts.map(({ code, count }) => (
+            <FleetChip
+              key={code}
+              label={`${code} · ${count}`}
+              active={fleet.toUpperCase() === code.toUpperCase()}
+              onPress={() => pickFleet(code)}
+            />
+          ))}
+        </ScrollView>
+        <Text style={styles.status} numberOfLines={2}>
+          {summary}
+        </Text>
+      </View>
+      <View style={styles.mapBox}>
+        <MapView
+          style={styles.map}
+          mapStyle={MAP_STYLE}
+          attribution
+          attributionPosition={{ bottom: 6, right: 6 }}
+          logo={false}
+          compass
+          onRegionDidChange={onRegion}
+          onPress={onMapPress}
+        >
+          <Camera
+            ref={camera}
+            initialViewState={hasPoint ? { center: [lng, lat], zoom: 15 } : { center: [105.8342, 21.0278], zoom: 12 }}
+            minZoom={9}
+            maxZoom={19}
+          />
+          <GeoJSONSource id="routes" data={routeShapes}>
+            <Layer
+              id="route-lines"
+              type="line"
+              source="routes"
+              layout={{ "line-cap": "round", "line-join": "round" }}
+              paint={{ "line-color": ["get", "color"], "line-width": 2.5, "line-opacity": 0.9 }}
+            />
+          </GeoJSONSource>
+          <GeoJSONSource id="traffic" data={trafficShapes}>
+            <Layer
+              id="traffic-lines"
+              type="line"
+              source="traffic"
+              layout={{ "line-cap": "round", "line-join": "round" }}
+              paint={{ "line-color": ["get", "color"], "line-width": 6, "line-opacity": 0.75 }}
+            />
+          </GeoJSONSource>
+          <GeoJSONSource id="area-stops" data={stopShapes} onPress={onStopPress}>
+            <Layer
+              id="area-stop-dots"
+              type="circle"
+              source="area-stops"
+              paint={{
+                "circle-radius": 6,
+                "circle-color": "#ffffff",
+                "circle-stroke-width": 2,
+                "circle-stroke-color": ["case", ["get", "vinbus"], "#1f7a4d", "#334155"],
+              }}
+            />
+          </GeoJSONSource>
+          <GeoJSONSource id="here" data={here}>
+            <Layer
+              id="here-dot"
+              type="circle"
+              source="here"
+              paint={{
+                "circle-radius": 8,
+                "circle-color": colors.yellow,
+                "circle-stroke-width": 3,
+                "circle-stroke-color": "#1f7a4d",
+              }}
+            />
+          </GeoJSONSource>
+          {buses.map((bus) => (
+            <Marker
+              key={bus.id}
+              id={`bus-${bus.id}`}
+              lngLat={[Number(bus.lng), Number(bus.lat)]}
+              anchor="center"
+              onPress={(event) => {
+                event?.stopPropagation?.();
+                select({ kind: "bus", id: bus.id });
+              }}
+            >
+              <BusPin bus={bus} focused={selectedBus?.id === bus.id} />
+            </Marker>
+          ))}
+        </MapView>
+        {selectedBus ? <BusCard bus={selectedBus} onClose={() => setSelected(null)} /> : null}
+        {selected?.kind === "stop" ? (
+          <StopCard
+            stop={selected.stop}
+            onClose={() => setSelected(null)}
+            onPick={() => {
+              setSelected(null);
+              onPickStop?.(selected.stop);
+            }}
+          />
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function FleetChip({ label, active, onPress }) {
+  return (
+    <Pressable onPress={onPress} style={[styles.chip, active && styles.chipActive]}>
+      <Text style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+// Nhãn tuyến hình viên thuốc + mũi tên chỉ hướng chạy nằm sát viền nhãn.
+const BusPin = memo(function BusPin({ bus, focused }) {
+  const label = String(bus.fleet || "—");
+  const width = Math.max(26, Math.round(label.length * 6.5 + 12));
+  const height = 20;
+  const pad = 13;
+  const boxW = width + pad * 2;
+  const boxH = height + pad * 2;
+  const rad = (Number(bus.heading) * Math.PI) / 180;
+  const dirX = Math.sin(rad);
+  const dirY = -Math.cos(rad);
+  const a = width / 2;
+  const b = height / 2;
+  const reach = 1 / Math.sqrt((dirX * dirX) / (a * a) + (dirY * dirY) / (b * b));
+  const arrowAt = reach + 5;
+  const paint = bus.passed ? PASSED : directionPaint(bus.direction);
+  return (
+    <View style={{ width: boxW, height: boxH, opacity: bus.stale ? 0.55 : 1 }}>
+      <Text
+        style={[
+          styles.arrow,
+          {
+            color: paint.arrow,
+            left: boxW / 2 + arrowAt * dirX - 6,
+            top: boxH / 2 + arrowAt * dirY - 7,
+            transform: [{ rotate: `${Number(bus.heading) || 0}deg` }],
+          },
+        ]}
+      >
+        ▲
+      </Text>
+      <View
+        style={[
+          styles.pin,
+          { left: pad, top: pad, width, height, backgroundColor: paint.fill },
+          focused && styles.pinFocused,
+        ]}
+      >
+        <Text style={[styles.pinText, { color: paint.text }]} numberOfLines={1}>
+          {label}
+        </Text>
+      </View>
+    </View>
+  );
+});
+
+function BusCard({ bus, onClose }) {
+  const paint = directionPaint(bus.direction);
+  const eta = Number.isFinite(Number(bus.seconds)) ? formatSeconds(bus.seconds) : "";
+  const where = [
+    bus.passed ? "Đã đi qua điểm" : paint.label,
+    bus.passed && eta === "Đang tới" ? "" : eta,
+    formatMeters(bus.meters),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <View style={styles.card}>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.cardTitle}>
+          {bus.fleet} · {formatPlate(bus.plate)}
+        </Text>
+        {bus.name ? (
+          <Text style={styles.cardText} numberOfLines={2}>
+            {bus.name}
+          </Text>
+        ) : null}
+        <Text style={styles.cardText}>{where}</Text>
+        {bus.stale ? <Text style={styles.cardNote}>Vị trí cũ</Text> : null}
+        {!bus.stale && bus.approx ? <Text style={styles.cardNote}>Vị trí ước theo điểm dừng</Text> : null}
+        {!bus.stale && bus.speed ? <Text style={styles.cardNote}>{bus.speed} km/h</Text> : null}
+      </View>
+      <Pressable onPress={onClose} style={styles.close} accessibilityLabel="Đóng">
+        <Text style={styles.closeText}>✕</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function StopCard({ stop, onPick, onClose }) {
+  return (
+    <View style={styles.card}>
+      <View style={{ flex: 1, gap: 4 }}>
+        <Text style={styles.cardTitle}>{stop.name}</Text>
+        <Text style={styles.cardText} numberOfLines={2}>
+          Tuyến {sortRoutes(stop.routes || []).join(", ") || "—"}
+        </Text>
+        <Pressable onPress={onPick} style={styles.cardButton}>
+          <Text style={styles.cardButtonText}>Xem xe tại điểm này</Text>
+        </Pressable>
+      </View>
+      <Pressable onPress={onClose} style={styles.close} accessibilityLabel="Đóng">
+        <Text style={styles.closeText}>✕</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  wrap: { flex: 1 },
+  top: { paddingHorizontal: 12, paddingBottom: 8, gap: 6 },
+  title: { fontSize: 16, fontWeight: "800", color: colors.ink },
+  chips: { flexGrow: 0 },
+  chip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.line,
+    marginRight: 6,
+    backgroundColor: colors.card,
+  },
+  chipActive: { backgroundColor: colors.ink, borderColor: colors.ink },
+  chipText: { fontSize: 13, fontWeight: "700", color: colors.ink },
+  chipTextActive: { color: "#fff" },
+  status: { fontSize: 12, color: colors.muted },
+  mapBox: { flex: 1, borderTopWidth: 1, borderColor: colors.line },
+  map: { flex: 1 },
+  pin: {
+    position: "absolute",
+    borderRadius: 999,
+    borderWidth: 1.5,
+    borderColor: "#fff",
+    alignItems: "center",
+    justifyContent: "center",
+    elevation: 3,
+  },
+  pinFocused: { borderColor: colors.ink, borderWidth: 2.5, transform: [{ scale: 1.15 }] },
+  pinText: { fontSize: 10, fontWeight: "800", includeFontPadding: false },
+  arrow: {
+    position: "absolute",
+    width: 12,
+    height: 14,
+    fontSize: 11,
+    lineHeight: 14,
+    textAlign: "center",
+    textShadowColor: "#fff",
+    textShadowRadius: 3,
+  },
+  card: {
+    position: "absolute",
+    left: 10,
+    right: 10,
+    bottom: 10,
+    flexDirection: "row",
+    gap: 8,
+    backgroundColor: colors.card,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.line,
+    padding: 12,
+    elevation: 4,
+  },
+  cardTitle: { fontSize: 16, fontWeight: "800", color: colors.ink },
+  cardText: { fontSize: 13, color: colors.ink },
+  cardNote: { fontSize: 12, color: colors.muted },
+  cardButton: {
+    alignSelf: "flex-start",
+    marginTop: 6,
+    backgroundColor: colors.ink,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 10,
+  },
+  cardButtonText: { color: "#fff", fontWeight: "700" },
+  close: { width: 32, height: 32, alignItems: "center", justifyContent: "center" },
+  closeText: { fontSize: 16, color: colors.muted },
+  empty: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
+  emptyText: { fontSize: 15, color: colors.muted, textAlign: "center" },
+});

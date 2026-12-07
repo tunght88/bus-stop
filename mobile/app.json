@@ -2,7 +2,7 @@
   "expo": {
     "name": "Bus Hà Nội",
     "slug": "bus-ha-noi",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -11,14 +11,17 @@
     },
     "android": {
       "package": "vn.busstop.hanoi",
-      "versionCode": 1,
+      "versionCode": 2,
       "adaptiveIcon": {
         "backgroundColor": "#F0B429",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "permissions": ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"],
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION"
+      ],
       "blockedPermissions": [
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.READ_EXTERNAL_STORAGE",
@@ -42,7 +45,8 @@
         {
           "locationWhenInUsePermission": "Dùng vị trí để tìm điểm dừng xe buýt gần bạn."
         }
-      ]
+      ],
+      "@maplibre/maplibre-react-native"
     ]
   }
 }

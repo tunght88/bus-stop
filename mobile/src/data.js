@@ -173,6 +173,35 @@ export function stopsNear(lat, lng, maxMeters = 600, limit = 30) {
   return out.sort((a, b) => a.meters - b.meters).slice(0, limit);
 }
 
+// Điểm dừng (đã gộp) trong khung nhìn bản đồ [tây, nam, đông, bắc]; fleet: chỉ điểm có tuyến này.
+export function stopsInBounds(bounds, fleet = "", limit = 400) {
+  if (!index || !Array.isArray(bounds)) return [];
+  const [west, south, east, north] = bounds.map(Number);
+  const rows = [Math.floor(south / TILE_DEG), Math.floor(north / TILE_DEG)];
+  const cols = [Math.floor(west / TILE_DEG), Math.floor(east / TILE_DEG)];
+  if ((rows[1] - rows[0] + 1) * (cols[1] - cols[0] + 1) > 36) return [];
+  const want = String(fleet || "").toUpperCase();
+  const inside = (lat, lng) => lat >= south && lat <= north && lng >= west && lng <= east;
+  const onFleet = (routes) => !want || routes.some((code) => String(code).toUpperCase() === want);
+  const out = [];
+  for (let row = rows[0]; row <= rows[1]; row += 1) {
+    for (let col = cols[0]; col <= cols[1]; col += 1) {
+      for (const stop of index.grid.get(`${row}_${col}`) || []) {
+        if (!inside(stop.lat, stop.lng)) continue;
+        const item = toStop(stop);
+        if (onFleet(item.routes)) out.push(item);
+      }
+      for (const group of groupPlaces(index.loose.get(`${row}_${col}`) || [])) {
+        if (!inside(group.lat, group.lng)) continue;
+        const item = groupStop(group);
+        if (onFleet(item.routes)) out.push(item);
+      }
+      if (out.length >= limit) return out.slice(0, limit);
+    }
+  }
+  return out;
+}
+
 function toStop(stop) {
   const vinbusRoutes = (index.members.get(stop.id) || []).flatMap((place) => place.routes);
   const routes = [...new Set([...stop.routes, ...vinbusRoutes])].sort((a, b) =>
