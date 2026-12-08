@@ -5,10 +5,14 @@ import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from "react-n
 import { Camera, GeoJSONSource, Layer, Map as MapView, Marker } from "@maplibre/maplibre-react-native";
 import places from "../shared/public/places";
 import { live, stopsInBounds } from "./data";
+import { serverJson } from "./net";
+import { isOpen, onMapMessage, rewatch, setWatches } from "./mapSocket";
 import { clock, formatMeters, formatPlate, formatSeconds, sortRoutes } from "./format";
 import { colors } from "./theme";
 
-const REFRESH_MS = 8000;
+const REFRESH_MS = 4000; // kiểm tra socket; chỉ tự hỏi nguồn khi socket im lặng
+const SOCKET_SILENT_MS = 15000; // server đẩy mỗi ~5 giây
+const SOCKET_WAIT_MS = 7000; // mới đăng ký: chờ server trả lời trước khi tự hỏi
 const STOPS_MIN_ZOOM = 15;
 const FAR_METERS = 30000;
 const CACHE_MS = 5 * 60 * 1000;
@@ -144,6 +148,12 @@ async function fetchBuses(stationId, lat, lng, fleets) {
   const results = await live.pooled(fleets, 2, (code) => live.mapBuses(stationId, lat, lng, code).catch(() => null));
   const ok = results.filter(Boolean);
   if (!ok.length) throw new Error("Không lấy được vị trí xe.");
+  return mergeParts(ok);
+}
+
+// Gộp dữ liệu bản đồ của nhiều tuyến (mỗi tuyến một lần hỏi / một lượt theo dõi socket).
+function mergeParts(ok) {
+  if (ok.length === 1) return { ...ok[0] };
   const buses = new Map();
   const routes = new Map();
   const missed = [];
@@ -206,13 +216,13 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
       const merged = mergePositions(positionsRef.current, result);
       if (fromCache) for (const [id, bus] of merged) merged.set(id, { ...bus, stale: true });
       setPositions(merged);
-      // Tải hình lộ trình còn thiếu.
+      // Tải hình lộ trình còn thiếu: lấy bản server đã giải mã sẵn (nhẹ), lỗi mới tự hỏi VinBus.
       for (const route of result.routes || []) {
         const id = String(route.routeId);
         if (shapes.has(id) || shapePending.has(id)) continue;
         shapePending.add(id);
-        live
-          .routeShape(route.routeId)
+        serverJson(`/api/route-shape?routeId=${encodeURIComponent(id)}`, 20000)
+          .catch(() => live.routeShape(route.routeId))
           .then((shape) => {
             shapes.set(id, shape);
             setShapeTick((n) => n + 1);
@@ -224,11 +234,58 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
     []
   );
 
+  // Các lượt theo dõi socket cho điểm + tuyến đang chọn (không chọn tuyến: một lượt "tất cả").
+  const watchList = useMemo(() => {
+    if (!stop || (!stop.id && !hasPoint)) return [];
+    return (picked.length ? picked : [""]).map((code) => ({
+      id: `${key}#${code}`,
+      stationId: stop.id || undefined,
+      lat: hasPoint ? String(lat) : undefined,
+      lng: hasPoint ? String(lng) : undefined,
+      fleet: code,
+    }));
+  }, [stop, picked, key, hasPoint, lat, lng]);
+  const socket = useRef({ parts: new Map(), lastPush: 0, sentAt: 0 });
+
+  // Dữ liệu server đẩy về qua socket.
+  useEffect(() => {
+    const ids = new Set(watchList.map((item) => item.id));
+    return onMapMessage((message) => {
+      if (!ids.has(message.id)) return;
+      const state = socket.current;
+      if (message.type === "error") {
+        if (!positionsRef.current.size) setStatus(message.error || "Không lấy được vị trí xe.");
+        return;
+      }
+      if (message.type !== "map" || !message.data) return;
+      state.parts.set(message.id, message.data);
+      state.lastPush = Date.now();
+      ticket.current += 1; // bỏ kết quả hỏi trực tiếp còn đang chờ
+      busy.current = false;
+      const parts = watchList.map((item) => state.parts.get(item.id)).filter(Boolean);
+      const result = mergeParts(parts);
+      result.mapFleet = fleet;
+      lastData.set(key, { at: Date.now(), data: result });
+      apply(result, false);
+      setStatus(`cập nhật ${clock()}`);
+    });
+  }, [watchList, fleet, key, apply]);
+
   const load = useCallback(async () => {
     if (!stop || busy.current) return;
     if (!stop.id && !hasPoint) {
       setStatus("Điểm này chưa có tọa độ để vẽ bản đồ.");
       return;
+    }
+    // Socket đang đẩy đều: không tự hỏi. Mới đăng ký: chờ server trả lời một lúc.
+    // Im lặng quá lâu (server đang ngủ, mất mạng…): đăng ký lại và tự hỏi thẳng nguồn lần này.
+    const sock = socket.current;
+    const now = Date.now();
+    if (isOpen() && now - sock.lastPush < SOCKET_SILENT_MS) return;
+    if (now - sock.sentAt < SOCKET_WAIT_MS) return;
+    if (isOpen()) {
+      rewatch();
+      sock.sentAt = now;
     }
     busy.current = true;
     const mine = ++ticket.current;
@@ -269,20 +326,30 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
     } else {
       setStatus("Đang tải vị trí xe…");
     }
-    load();
+    const subscribe = () => {
+      socket.current = { parts: new Map(), lastPush: 0, sentAt: Date.now() };
+      setWatches(watchList);
+    };
+    subscribe();
+    // Bộ hẹn giờ chỉ là lưới an toàn: socket im lặng thì tự hỏi thẳng nguồn.
     let timer = setInterval(load, REFRESH_MS);
     const sub = AppState.addEventListener("change", (state) => {
       clearInterval(timer);
       if (state === "active") {
-        load();
+        subscribe();
         timer = setInterval(load, REFRESH_MS);
+      } else {
+        setWatches([]); // chạy nền: đóng socket, server ngừng hỏi cho máy này
       }
     });
     return () => {
       clearInterval(timer);
       sub.remove();
     };
-  }, [key, load, apply]);
+  }, [key, load, apply, watchList]);
+
+  // Rời màn Bản đồ: bỏ mọi lượt theo dõi, đóng socket.
+  useEffect(() => () => setWatches([]), []);
 
   const routes = useMemo(() => {
     const out = [];

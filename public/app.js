@@ -1579,6 +1579,14 @@ function watchMapSocket(params, keys) {
   const same = mapSocket.target?.id === id;
   // Đã theo dõi điểm này và còn nhận tin đều: không làm gì.
   if (same && now - Math.max(mapSocket.lastAt, mapSocket.sentAt) < SOCKET_SILENT_MS) return true;
+  const old = mapSocket.target;
+  if (old && !same) {
+    try {
+      mapSocket.ws.send(JSON.stringify({ type: "unwatch", id: old.id }));
+    } catch {
+      // Kết nối đã đóng.
+    }
+  }
   mapSocket.target = { id, ...keys };
   mapSocket.sentAt = now;
   const message = { type: "watch", id, fleet: state.mapFleet || "" };
