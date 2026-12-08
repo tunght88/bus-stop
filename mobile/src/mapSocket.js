@@ -2,6 +2,13 @@
 // về, điện thoại chỉ việc vẽ. Một kết nối dùng chung, theo dõi nhiều tuyến cùng lúc (mỗi tuyến
 // một id). Mất kết nối thì tự nối lại (chờ tăng dần); màn Bản đồ tự hỏi trực tiếp khi socket im lặng.
 import { SERVER } from "./net";
+import { logSocket } from "./netlog";
+
+const lastFrame = new Map(); // id -> lúc nhận khung trước (để ghi khoảng cách giữa hai lần đẩy)
+const shortId = (id) => {
+  const code = String(id).split("#").pop();
+  return code ? `tuyến ${code}` : "tất cả";
+};
 
 const URL = `${SERVER.replace(/^http/, "ws")}/ws`;
 
@@ -12,10 +19,19 @@ let retryTimer = null;
 let watches = new Map(); // id -> { type: "watch", id, stationId, lat, lng, fleet }
 const listeners = new Set();
 
+const sentAt = new Map(); // id -> lúc gửi watch
+
 function sendRaw(message) {
   if (!open) return false;
   try {
     ws.send(JSON.stringify(message));
+    if (message.type === "watch") {
+      sentAt.set(message.id, Date.now());
+      lastFrame.delete(message.id);
+      logSocket(`→ watch ${shortId(message.id)}`);
+    } else if (message.type === "unwatch") {
+      logSocket(`→ unwatch ${message.id ? shortId(message.id) : "tất cả"}`);
+    }
     return true;
   } catch {
     return false;
@@ -32,9 +48,12 @@ function connect() {
     return;
   }
   ws = socket;
+  const t0 = Date.now();
+  logSocket(`Đang kết nối ${URL}`, { url: URL });
   socket.onopen = () => {
     open = true;
     retry = 0;
+    logSocket("Đã kết nối", { url: URL, ms: Date.now() - t0, status: 101 });
     for (const message of watches.values()) sendRaw(message);
   };
   socket.onmessage = (event) => {
@@ -45,11 +64,33 @@ function connect() {
       return;
     }
     if (!message?.id || !watches.has(message.id)) return;
+    const now = Date.now();
+    const prev = lastFrame.get(message.id);
+    lastFrame.set(message.id, now);
+    const sent = sentAt.get(message.id);
+    if (message.type === "error") {
+      logSocket(`← lỗi ${shortId(message.id)}: ${message.error || ""}`, { error: message.error || "lỗi", status: 0 });
+    } else if (message.type === "map") {
+      const buses = message.data?.buses || [];
+      const stale = buses.filter((bus) => bus.stale).length;
+      logSocket(
+        `← ${shortId(message.id)} · ${buses.length} xe${stale ? ` (${stale} cũ)` : ""}` +
+          (prev ? ` · sau ${((now - prev) / 1000).toFixed(1)} s` : " · lần đầu"),
+        {
+          // Chỉ lần đầu mới tính thời gian chờ (gửi watch → có dữ liệu). Các lần sau server tự đẩy
+          // theo nhịp ~5 s, khoảng cách đã ghi trong dòng chữ, không tính là "chậm".
+          ms: prev ? null : sent ? now - sent : null,
+          size: String(event.data).length,
+          status: 200,
+        }
+      );
+    }
     for (const fn of listeners) fn(message);
   };
-  socket.onclose = () => {
+  socket.onclose = (event) => {
     ws = null;
     open = false;
+    logSocket(`Mất kết nối (mã ${event?.code ?? "?"})`, { ms: Date.now() - t0, status: 0, error: "đóng" });
     scheduleRetry();
   };
   socket.onerror = () => {
@@ -79,7 +120,17 @@ export function setWatches(list) {
   if (!watches.size) {
     clearTimeout(retryTimer);
     retryTimer = null;
-    if (ws) ws.close();
+    retry = 0;
+    if (ws) {
+      // Bỏ kết nối cũ ngay (không chờ onclose): quay lại app là nối mới được liền.
+      const old = ws;
+      ws = null;
+      open = false;
+      old.onopen = old.onmessage = old.onclose = old.onerror = null;
+      try {
+        old.close();
+      } catch {}
+    }
     return;
   }
   connect();

@@ -1,0 +1,22 @@
+# Giữ máy chủ Render (gói miễn phí) không ngủ: Render tắt máy sau ~15 phút không có ai gọi,
+# lần mở app/web sau đó phải chờ 15–50 giây để máy khởi động lại. Gọi nhẹ mỗi 10 phút.
+# Lưu ý: GitHub có thể chạy trễ vài phút, và tự tắt lịch nếu repo không có commit nào trong 60 ngày.
+name: Keep Render awake
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch: {}
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping server
+        run: |
+          curl --silent --show-error --fail --max-time 90 --retry 2 --retry-delay 10 \
+            -o /dev/null -w "HTTP %{http_code} in %{time_total}s\n" \
+            https://bus-stop-idr3.onrender.com/api/static/version

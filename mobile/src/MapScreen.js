@@ -1,7 +1,7 @@
 // Màn Bản đồ: xe đang chạy quanh điểm dừng, đường tuyến, đoạn tắc, điểm dừng lân cận.
 // Giống màn bản đồ của web (public/app.js: renderMap, drawBusMarker, drawTraffic, renderAreaStops).
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { AppState, BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Camera, GeoJSONSource, Layer, Map as MapView, Marker } from "@maplibre/maplibre-react-native";
 import places from "../shared/public/places";
 import { live, stopsInBounds } from "./data";
@@ -351,17 +351,28 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
   // Rời màn Bản đồ: bỏ mọi lượt theo dõi, đóng socket.
   useEffect(() => () => setWatches([]), []);
 
+  // Mỗi lần server đẩy (5 giây) dữ liệu là đối tượng mới nhưng tuyến thường không đổi: chỉ dựng
+  // lại đường tuyến khi danh sách tuyến/chiều đổi, khỏi gửi lại cả nghìn điểm xuống bản đồ.
+  const routeSig = (data?.routes || [])
+    .filter((route) => shown(route.fleet))
+    .map((route) => `${route.routeId}|${route.direction}|${route.fleet}`)
+    .sort()
+    .join(",");
   const routes = useMemo(() => {
     const out = [];
+    const seen = new Set();
     for (const route of data?.routes || []) {
       if (!shown(route.fleet)) continue;
+      const id = `${route.routeId}|${route.direction}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
       const points = shapePoints(route.routeId, route.direction);
       if (points && points.length > 1) out.push({ ...route, points });
     }
     return out;
-    // shapeTick: hình lộ trình vừa tải xong.
+    // Chỉ theo routeSig (không theo data) và shapeTick (hình lộ trình vừa tải xong).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, shown, shapeTick]);
+  }, [routeSig, shapeTick]);
 
   const buses = useMemo(() => {
     const list = [];
@@ -391,7 +402,11 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
     }));
   }, [stop, positions, shown]);
 
-  const traffic = data && picked.length && data.mapFleet === fleet ? data.traffic : null;
+  const trafficNow = data && picked.length && data.mapFleet === fleet ? data.traffic : null;
+  // Đoạn tắc cũng chỉ dựng lại khi thật sự đổi.
+  const trafficSig = trafficNow ? JSON.stringify(trafficNow) : "";
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const traffic = useMemo(() => trafficNow, [trafficSig]);
 
   const routeShapes = useMemo(
     () => ({
@@ -508,6 +523,18 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
     pressedAt.current = Date.now();
     setSelected(next);
   }, []);
+
+  // Đang mở thẻ xe/điểm dừng: nút Back đóng thẻ trước (listener đăng ký sau được gọi trước).
+  useEffect(() => {
+    if (!selected) return undefined;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      setSelected(null);
+      return true;
+    });
+    return () => sub.remove();
+  }, [selected]);
+
+  const selectBus = useCallback((id) => select({ kind: "bus", id }), [select]);
 
   const onStopPress = useCallback(
     (event) => {
@@ -636,18 +663,19 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
             />
           </GeoJSONSource>
           {buses.map((bus) => (
-            <Marker
+            <BusMarker
               key={bus.id}
-              id={`bus-${bus.id}`}
-              lngLat={[Number(bus.lng), Number(bus.lat)]}
-              anchor="center"
-              onPress={(event) => {
-                event?.stopPropagation?.();
-                select({ kind: "bus", id: bus.id });
-              }}
-            >
-              <BusPin bus={bus} focused={selectedBus?.id === bus.id} />
-            </Marker>
+              id={bus.id}
+              lat={Number(bus.lat)}
+              lng={Number(bus.lng)}
+              heading={Math.round(Number(bus.heading) || 0)}
+              fleet={String(bus.fleet || "—")}
+              direction={Number(bus.direction)}
+              passed={Boolean(bus.passed)}
+              stale={Boolean(bus.stale)}
+              focused={selectedBus?.id === bus.id}
+              onSelect={selectBus}
+            />
           ))}
         </MapView>
         {selectedBus ? <BusCard bus={selectedBus} onClose={() => setSelected(null)} /> : null}
@@ -674,8 +702,26 @@ function FleetChip({ label, active, onPress }) {
   );
 }
 
+// Một xe trên bản đồ. Chỉ nhận giá trị đơn giản nên memo bỏ qua được các xe không đổi
+// (mỗi lần server đẩy, chỉ xe nào đổi vị trí/hướng mới vẽ lại).
+const BusMarker = memo(function BusMarker({ id, lat, lng, heading, fleet, direction, passed, stale, focused, onSelect }) {
+  return (
+    <Marker
+      id={`bus-${id}`}
+      lngLat={[lng, lat]}
+      anchor="center"
+      onPress={(event) => {
+        event?.stopPropagation?.();
+        onSelect(id);
+      }}
+    >
+      <BusPin bus={{ heading, fleet, direction, passed, stale }} focused={focused} />
+    </Marker>
+  );
+});
+
 // Nhãn tuyến hình viên thuốc + mũi tên chỉ hướng chạy nằm sát viền nhãn.
-const BusPin = memo(function BusPin({ bus, focused }) {
+function BusPin({ bus, focused }) {
   const label = String(bus.fleet || "—");
   const width = Math.max(26, Math.round(label.length * 6.5 + 12));
   const height = 20;
@@ -718,7 +764,7 @@ const BusPin = memo(function BusPin({ bus, focused }) {
       </View>
     </View>
   );
-});
+}
 
 function BusCard({ bus, onClose }) {
   const paint = directionPaint(bus.direction);

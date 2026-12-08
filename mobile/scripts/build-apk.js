@@ -2,7 +2,7 @@
 //   1. dùng Java 17 + Android SDK trong D:\dev-tools (đổi bằng biến DEV_TOOLS)
 //   2. tạo khóa ký keystore/release.jks nếu chưa có (mật khẩu trong keystore/release.properties)
 //   3. expo prebuild -p android, gắn cấu hình ký, gradlew assembleRelease
-//   4. chép APK ra dist/hanoi-bus-race-<version>.apk
+//   4. chép APK ra dist/hanoi-bus-race-<version>.apk (máy ảo: --emulator → ...-emulator.apk)
 const { execFileSync } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -31,6 +31,7 @@ if (process.platform === "win32") {
 }
 
 const app = path.resolve(__dirname, "..");
+const emulator = process.argv.includes("--emulator");
 const tools = process.env.DEV_TOOLS || "D:\\dev-tools";
 const env = {
   ...process.env,
@@ -103,10 +104,12 @@ const props = Object.fromEntries(
 run("npx", ["expo", "prebuild", "-p", "android", "--no-install", "--clean"]);
 const propsPath = path.join(app, "android", "gradle.properties");
 let gradleProps = fs.readFileSync(propsPath, "utf8");
-// Chỉ build cho chip ARM của điện thoại thật (bỏ x86 của máy ảo): nhanh hơn, APK nhỏ hơn.
+// Mặc định chỉ build cho chip ARM của điện thoại thật: nhanh hơn, APK nhỏ hơn.
+// `npm run build:apk -- --emulator`: chỉ x86_64 cho máy ảo Android trên PC.
+const archs = emulator ? "x86_64" : "arm64-v8a,armeabi-v7a";
 gradleProps = /^reactNativeArchitectures=.*$/m.test(gradleProps)
-  ? gradleProps.replace(/^reactNativeArchitectures=.*$/m, "reactNativeArchitectures=arm64-v8a,armeabi-v7a")
-  : `${gradleProps}\nreactNativeArchitectures=arm64-v8a,armeabi-v7a\n`;
+  ? gradleProps.replace(/^reactNativeArchitectures=.*$/m, `reactNativeArchitectures=${archs}`)
+  : `${gradleProps}\nreactNativeArchitectures=${archs}\n`;
 fs.writeFileSync(propsPath, gradleProps);
 const gradleFile = path.join(app, "android", "app", "build.gradle");
 let gradle = fs.readFileSync(gradleFile, "utf8");
@@ -145,6 +148,6 @@ const version = JSON.parse(fs.readFileSync(path.join(app, "app.json"), "utf8")).
 const built = path.join(app, "android", "app", "build", "outputs", "apk", "release", "app-release.apk");
 const outDir = path.join(app, "dist");
 fs.mkdirSync(outDir, { recursive: true });
-const out = path.join(outDir, `hanoi-bus-race-${version}.apk`);
+const out = path.join(outDir, `hanoi-bus-race-${version}${emulator ? "-emulator" : ""}.apk`);
 fs.copyFileSync(built, out);
 console.log(`APK: ${out} (${(fs.statSync(out).size / 1048576).toFixed(1)} MB)`);

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
+  BackHandler,
   FlatList,
   Pressable,
   RefreshControl,
@@ -19,6 +20,12 @@ import { live, loadBundle, searchStops, stopsNear } from "./src/data";
 import { clock, formatMeters, formatPlate, formatSeconds, sortRoutes } from "./src/format";
 import { colors } from "./src/theme";
 import MapScreen from "./src/MapScreen";
+import { SERVER } from "./src/net";
+import { installNetLog } from "./src/netlog";
+import NetworkLog from "./src/NetworkLog";
+
+// Ghi lại mọi request ngay từ đầu (xem ở nút "Mạng" trên đầu màn hình).
+installNetLog();
 
 const REFRESH_MS = 15000;
 const STOP_KEY = "bus-stop";
@@ -29,6 +36,7 @@ const TITLES = {
   map: "Xe trên bản đồ",
   search: "Tìm điểm dừng",
   favorites: "Điểm đã lưu",
+  network: "Nhật ký mạng",
 };
 
 const sameStop = (a, b) =>
@@ -46,12 +54,39 @@ export default function App() {
 function Main() {
   const [ready, setReady] = useState(false);
   const [bundleError, setBundleError] = useState("");
-  const [tab, setTab] = useState("arrivals");
+  const [tab, showTab] = useState("arrivals");
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  // Các màn đã đi qua: nút Back của Android quay lại màn trước thay vì tắt app.
+  const history = useRef([]);
+  const setTab = useCallback((next) => {
+    const current = tabRef.current;
+    if (next === current) return;
+    history.current = [...history.current.filter((item) => item !== next && item !== current), current].slice(-10);
+    showTab(next);
+  }, []);
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      const previous = history.current.pop();
+      if (previous) {
+        showTab(previous);
+        return true;
+      }
+      if (tabRef.current !== "arrivals") {
+        showTab("arrivals");
+        return true;
+      }
+      return false; // đang ở màn đầu: thoát app như thường
+    });
+    return () => sub.remove();
+  }, []);
   const [stop, setStop] = useState(null);
   const [favorites, setFavorites] = useState([]);
   const [mapFocus, setMapFocus] = useState(null); // { fleet, plate } từ màn Xe sắp tới
 
   useEffect(() => {
+    // Máy chủ miễn phí ngủ khi không ai dùng: đánh thức ngay khi mở app, tới lúc mở Bản đồ là sẵn.
+    fetch(`${SERVER}/`, { method: "HEAD" }).catch(() => {});
     (async () => {
       try {
         const [savedStop, savedFavorites] = await Promise.all([
@@ -94,9 +129,18 @@ function Main() {
   return (
     <SafeAreaView style={styles.screen} edges={["top", "left", "right", "bottom"]}>
       <StatusBar style="dark" />
-      <View style={styles.header}>
-        <Text style={styles.kicker}>HANOI BUS RACE</Text>
-        <Text style={styles.title}>{TITLES[tab]}</Text>
+      <View style={[styles.header, styles.headerRow]}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.kicker}>HANOI BUS RACE</Text>
+          <Text style={styles.title}>{TITLES[tab]}</Text>
+        </View>
+        <Pressable
+          onPress={() => setTab("network")}
+          style={[styles.netButton, tab === "network" && styles.netButtonActive]}
+          accessibilityLabel="Nhật ký mạng"
+        >
+          <Text style={[styles.netButtonText, tab === "network" && styles.tabTextActive]}>Mạng</Text>
+        </Pressable>
       </View>
       <View style={styles.body}>
         {tab === "arrivals" && (
@@ -117,6 +161,7 @@ function Main() {
         {tab === "favorites" && (
           <Favorites list={favorites} current={stop} onPick={chooseStop} onRemove={toggleFavorite} />
         )}
+        {tab === "network" && <NetworkLog />}
       </View>
       <View style={styles.tabs}>
         <TabButton label="Xe sắp tới" active={tab === "arrivals"} onPress={() => setTab("arrivals")} />
@@ -432,6 +477,10 @@ function Favorites({ list, current, onPick, onRemove }) {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.paper },
   header: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 6 },
+  headerRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  netButton: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.card },
+  netButtonActive: { backgroundColor: colors.ink, borderColor: colors.ink },
+  netButtonText: { fontSize: 12, fontWeight: "700", color: colors.ink },
   kicker: { fontSize: 11, letterSpacing: 1, color: "#b7791f", fontWeight: "700" },
   title: { fontSize: 20, fontWeight: "800", color: colors.ink },
   body: { flex: 1 },
