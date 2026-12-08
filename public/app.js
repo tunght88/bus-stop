@@ -737,6 +737,7 @@ function showView(name) {
   });
   clearTimeout(state.mapTimer);
   state.mapTimer = null;
+  if (name !== "map") unwatchMapSocket();
   if (name === "route" && state.vinbusCode && state.vinbusAnchor !== stopKey(state.stop)) {
     loadVinbus(state.vinbusCode);
     return;
@@ -766,7 +767,7 @@ function armMapTimer() {
   state.mapTimer = null;
   if (state.view !== "map") return;
   state.mapTimer = setTimeout(() => {
-    if (state.view === "map" && !state.mapLoading) loadMap();
+    if (state.view === "map" && !state.mapLoading && !document.hidden) loadMap();
     armMapTimer();
   }, state.mapMs);
 }
@@ -1484,21 +1485,127 @@ async function loadMap() {
   }
   const hasMarkers = state.mapMarkers && state.mapMarkers.getLayers().length > 0;
   if (!hasMarkers) setMapStatus("Đang tải vị trí xe…");
+  // Có WebSocket: server tự đẩy vị trí mới, không hỏi /api/map nữa.
+  if (watchMapSocket(params, { cacheKey, currentKey })) {
+    state.mapLoading = false;
+    return;
+  }
   try {
     const data = await getJson(`/api/map?${params.toString()}`);
     if (ticket !== state.mapRequest) return;
-    data.mapFleet = state.mapFleet;
-    state.mapDataKey = cacheKey;
-    if (stopKey(state.stop) === currentKey) writeMapCache(cacheKey, data);
-    renderMap(data);
+    applyMapData(data, cacheKey, currentKey);
   } catch (error) {
     if (ticket !== state.mapRequest) return;
-    if (state.busPositions.size) setMapStatus("Không hỏi được vị trí mới, đang giữ vị trí cũ.");
-    else setMapStatus(error.message, true);
+    showMapError(error.message);
   } finally {
     if (ticket === state.mapRequest) state.mapLoading = false;
   }
 }
+
+function applyMapData(data, cacheKey, currentKey) {
+  data.mapFleet = state.mapFleet;
+  state.mapDataKey = cacheKey;
+  if (stopKey(state.stop) === currentKey) writeMapCache(cacheKey, data);
+  renderMap(data);
+}
+
+function showMapError(message) {
+  if (state.busPositions.size) setMapStatus("Không hỏi được vị trí mới, đang giữ vị trí cũ.");
+  else setMapStatus(message || "Không lấy được vị trí xe.", true);
+}
+
+// ---- WebSocket bản đồ (/ws): server hỏi nguồn một lần cho mỗi điểm rồi đẩy cho mọi người xem ----
+// Không kết nối được hoặc quá lâu không có tin: tự quay về hỏi /api/map như cũ.
+// var: showView/loadMap có thể chạy lúc khởi động, trước khi tới dòng này.
+var SOCKET_SILENT_MS = 20000;
+var mapSocket = {
+  ws: null,
+  ready: false,
+  target: null, // { id, cacheKey, currentKey } đang theo dõi
+  sentAt: 0,
+  lastAt: 0,
+  retry: 0,
+  nextTry: 0,
+};
+
+function connectMapSocket() {
+  if (!mapSocket || mapSocket.ws || !("WebSocket" in window) || Date.now() < mapSocket.nextTry) return;
+  let ws;
+  try {
+    ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  } catch {
+    return;
+  }
+  mapSocket.ws = ws;
+  ws.addEventListener("open", () => {
+    mapSocket.ready = true;
+    mapSocket.retry = 0;
+    mapSocket.target = null;
+    if (state.view === "map" && !document.hidden) loadMap();
+  });
+  ws.addEventListener("message", (event) => {
+    let message;
+    try {
+      message = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    const target = mapSocket.target;
+    if (!target || message.id !== target.id || state.view !== "map") return;
+    mapSocket.lastAt = Date.now();
+    state.mapRequest += 1; // bỏ kết quả HTTP cũ còn đang chờ
+    state.mapLoading = false;
+    if (message.type === "map" && message.data) applyMapData(message.data, target.cacheKey, target.currentKey);
+    else if (message.type === "error") showMapError(message.error);
+  });
+  ws.addEventListener("close", () => {
+    mapSocket.ws = null;
+    mapSocket.ready = false;
+    mapSocket.target = null;
+    mapSocket.nextTry = Date.now() + Math.min(60000, 2000 * 2 ** mapSocket.retry);
+    mapSocket.retry += 1;
+  });
+}
+
+// true: đang/vừa đăng ký theo dõi qua socket (dữ liệu sẽ được đẩy tới); false: dùng HTTP lần này.
+function watchMapSocket(params, keys) {
+  if (!mapSocket) return false;
+  if (!mapSocket.ready) {
+    connectMapSocket();
+    return false;
+  }
+  const id = keys.cacheKey;
+  const now = Date.now();
+  const same = mapSocket.target?.id === id;
+  // Đã theo dõi điểm này và còn nhận tin đều: không làm gì.
+  if (same && now - Math.max(mapSocket.lastAt, mapSocket.sentAt) < SOCKET_SILENT_MS) return true;
+  mapSocket.target = { id, ...keys };
+  mapSocket.sentAt = now;
+  const message = { type: "watch", id, fleet: state.mapFleet || "" };
+  for (const name of ["stationId", "lat", "lng"]) if (params.has(name)) message[name] = params.get(name);
+  try {
+    mapSocket.ws.send(JSON.stringify(message));
+  } catch {
+    return false;
+  }
+  // Điểm mới: chờ server đẩy. Cùng điểm mà im lặng quá lâu: đăng ký lại và hỏi HTTP lần này.
+  return !same;
+}
+
+function unwatchMapSocket() {
+  if (!mapSocket || !mapSocket.ready || !mapSocket.target) return;
+  mapSocket.target = null;
+  try {
+    mapSocket.ws.send(JSON.stringify({ type: "unwatch" }));
+  } catch {
+    // Kết nối đã đóng.
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) unwatchMapSocket();
+  else if (state.view === "map") loadMap();
+});
 
 function renderFavorites() {
   favoriteList.innerHTML = "";

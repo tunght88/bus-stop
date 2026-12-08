@@ -781,20 +781,40 @@ function readPoint(reqUrl) {
   return { lat: num("lat"), lng: num("lng") };
 }
 
-// stationId và/hoặc tọa độ của điểm dừng; trả null nếu đã báo lỗi.
-function readStop(reqUrl, res) {
+// stationId và/hoặc tọa độ của điểm dừng: { stop } hoặc { error }.
+function parseStop(reqUrl) {
   const { stationId } = readQuery(reqUrl);
   const { lat, lng } = readPoint(reqUrl);
   const hasPoint = Number.isFinite(lat) && Number.isFinite(lng);
-  if (!hasPoint && !/^\d+$/.test(stationId)) {
-    sendJson(res, 400, { error: "Cần mã điểm dừng hoặc tọa độ." });
+  if (!hasPoint && !/^\d+$/.test(stationId)) return { error: "Cần mã điểm dừng hoặc tọa độ." };
+  if (stationId && !/^\d+$/.test(stationId)) return { error: "Mã điểm dừng không hợp lệ." };
+  return { stop: { stationId, lat, lng } };
+}
+
+// Như parseStop; trả null nếu đã báo lỗi.
+function readStop(reqUrl, res) {
+  const parsed = parseStop(reqUrl);
+  if (parsed.error) {
+    sendJson(res, 400, { error: parsed.error });
     return null;
   }
-  if (stationId && !/^\d+$/.test(stationId)) {
-    sendJson(res, 400, { error: "Mã điểm dừng không hợp lệ." });
-    return null;
+  return parsed.stop;
+}
+
+function mapFleet(value) {
+  const fleet = String(value || "").trim().toUpperCase();
+  return /^[A-Z0-9]{2,10}$/.test(fleet) ? fleet : "";
+}
+
+// Tham số theo dõi bản đồ gửi qua WebSocket (giống query của /api/map).
+function parseMapWatch(message) {
+  const params = new URLSearchParams();
+  for (const name of ["stationId", "lat", "lng"]) {
+    if (message[name] != null) params.set(name, String(message[name]).slice(0, 40));
   }
-  return { stationId, lat, lng };
+  const parsed = parseStop(new URL(`http://local/?${params}`));
+  if (parsed.error) return parsed;
+  return { stop: { ...parsed.stop, fleet: mapFleet(message.fleet) } };
 }
 
 function readCode(reqUrl, res) {
@@ -997,9 +1017,7 @@ async function handleApi(req, res, reqUrl) {
       const stop = readStop(reqUrl, res);
       if (!stop) return;
       const { stationId, lat, lng } = stop;
-      const fleet = String(reqUrl.searchParams.get("fleet") || "").trim().toUpperCase();
-      const selected = /^[A-Z0-9]{2,10}$/.test(fleet) ? fleet : "";
-      const data = await mapBuses(stationId, lat, lng, selected);
+      const data = await mapBuses(stationId, lat, lng, mapFleet(reqUrl.searchParams.get("fleet")));
       sendJson(res, 200, data);
       return;
     }
@@ -1073,6 +1091,12 @@ const server = http.createServer((req, res) => {
     return;
   }
   serveStatic(res, reqUrl);
+});
+
+require("./lib/map-socket.js")(server, {
+  parseStop: parseMapWatch,
+  mapBuses,
+  log: (line) => console.log(line),
 });
 
 if (require.main === module) {
