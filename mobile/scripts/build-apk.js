@@ -2,7 +2,7 @@
 //   1. dùng Java 17 + Android SDK trong D:\dev-tools (đổi bằng biến DEV_TOOLS)
 //   2. tạo khóa ký keystore/release.jks nếu chưa có (mật khẩu trong keystore/release.properties)
 //   3. expo prebuild -p android, gắn cấu hình ký, gradlew assembleRelease
-//   4. chép APK ra dist/bus-ha-noi-<version>.apk
+//   4. chép APK ra dist/hanoi-bus-race-<version>.apk
 const { execFileSync } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -145,6 +145,6 @@ const version = JSON.parse(fs.readFileSync(path.join(app, "app.json"), "utf8")).
 const built = path.join(app, "android", "app", "build", "outputs", "apk", "release", "app-release.apk");
 const outDir = path.join(app, "dist");
 fs.mkdirSync(outDir, { recursive: true });
-const out = path.join(outDir, `bus-ha-noi-${version}.apk`);
+const out = path.join(outDir, `hanoi-bus-race-${version}.apk`);
 fs.copyFileSync(built, out);
 console.log(`APK: ${out} (${(fs.statSync(out).size / 1048576).toFixed(1)} MB)`);

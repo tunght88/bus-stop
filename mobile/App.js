@@ -95,7 +95,7 @@ function Main() {
     <SafeAreaView style={styles.screen} edges={["top", "left", "right", "bottom"]}>
       <StatusBar style="dark" />
       <View style={styles.header}>
-        <Text style={styles.kicker}>BẢN ĐỒ BUS · HÀ NỘI</Text>
+        <Text style={styles.kicker}>HANOI BUS RACE</Text>
         <Text style={styles.title}>{TITLES[tab]}</Text>
       </View>
       <View style={styles.body}>
