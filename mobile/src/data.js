@@ -4,7 +4,7 @@ import places from "../shared/public/places";
 import { readCache, readFresh, writeCache, writeFresh } from "./cache";
 import { serverJson, timbusPost, vinbusGet, vinbusPost } from "./net";
 
-const { metersBetween, fold, isVinbusRoute, clusterPlaces, groupPlaces, MERGE_METERS } = places;
+const { metersBetween, fold, searchEntries, isVinbusRoute, clusterPlaces, groupPlaces, MERGE_METERS } = places;
 const DAY = 24 * 60 * 60 * 1000;
 const TILE_DEG = 0.01;
 const REGION = "hn";
@@ -224,13 +224,9 @@ function groupStop(group) {
 // Tìm điểm theo tên (không dấu), trong máy.
 export function searchStops(query, limit = 40) {
   if (!index) return [];
-  const words = fold(query).split(/[^a-z0-9]+/).filter(Boolean);
-  if (!words.length) return [];
-  const want = fold(query).trim();
   const hits = [];
-  for (const entry of index.searchable) {
-    if (!words.every((word) => entry.folded.includes(word))) continue;
-    const rank = entry.folded.startsWith(want) ? 0 : entry.folded.includes(want) ? 1 : 2;
+  // Không giới hạn ở đây: xếp theo tên trong cùng hạng rồi mới cắt.
+  for (const { entry, rank } of searchEntries(index.searchable, query, (item) => item.folded, Infinity)) {
     const stop =
       entry.kind === "timbus"
         ? toStop(entry.stop)

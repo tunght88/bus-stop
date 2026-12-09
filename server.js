@@ -296,6 +296,7 @@ const {
   MERGE_METERS,
   metersBetween,
   fold,
+  searchEntries,
   isVinbusRoute,
   samePlace,
   clusterPlaces,
@@ -886,6 +887,28 @@ function stopRows(data) {
   return Array.isArray(data?.dt?.Data) ? data.dt.Data : [];
 }
 
+// Tìm trong danh mục điểm timbus đã có (khi timbus.vn không tìm ra: viết liền "smartcity",
+// hoặc có từ không nằm trong tên điểm như "vincom smartcity").
+let catalogSearch = { catalog: null, list: [] };
+function searchCatalog(query, limit = 30) {
+  const catalog = catalogLast;
+  if (!catalog) return [];
+  if (catalogSearch.catalog !== catalog) {
+    catalogSearch = {
+      catalog,
+      list: [...catalog.stops.values()].map((stop) => ({ stop, folded: fold(stop.name) })),
+    };
+  }
+  return searchEntries(catalogSearch.list, query, (item) => item.folded, limit).map(({ entry: { stop } }) => ({
+    ObjectType: 2,
+    ObjectID: Number(stop.id),
+    Name: stop.name,
+    Street: "",
+    FleetOver: [...stop.routes].sort((a, b) => a.localeCompare(b, "vi", { numeric: true })).join(","),
+    Geo: { Lat: stop.lat, Lng: stop.lng },
+  }));
+}
+
 async function searchStops(query) {
   let data = await fetchStopSearch(query);
   let rows = stopRows(data);
@@ -899,6 +922,10 @@ async function searchStops(query) {
       data = await fetchStopSearch(relaxed);
       rows = stopRows(data);
     }
+  }
+  if (!rows.length) {
+    rows = searchCatalog(query);
+    if (rows.length) data = { ...(data || {}), success: true, dt: { ...(data?.dt || {}), Total: rows.length, Data: rows } };
   }
 
   // Bổ sung trạm VinBus khớp tên mà timbus không có.

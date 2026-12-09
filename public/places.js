@@ -34,6 +34,54 @@
       .toLowerCase();
   }
 
+  // ---- Tìm điểm theo tên ----
+  // Bỏ dấu, không phân biệt khoảng trắng ("smartcity" khớp "Smart City" và ngược lại).
+  // Khớp đủ mọi từ thì xếp trước; không điểm nào khớp đủ thì trả các điểm khớp được nhiều từ
+  // "hiếm" nhất (vd "vincom smartcity" → điểm "Vinhomes Smart City", vì "smartcity" hiếm hơn "vincom").
+  const SEARCH_SKIP = new Set([
+    "tower", "towers", "building", "plaza", "center", "centre", "tttm", "mall", "mega",
+    "diem", "dung", "tram", "xe", "buyt", "nha", "cho", "so", "duong", "pho",
+  ]);
+  const compactText = (text) => text.replace(/[^a-z0-9]/g, "");
+
+  // entries: danh sách bất kỳ; textOf(entry) → tên đã fold. Trả về [{ entry, rank, partial }].
+  function searchEntries(entries, query, textOf, limit = 40) {
+    const want = fold(query).replace(/[^a-z0-9]+/g, " ").trim();
+    const words = want.split(" ").filter(Boolean);
+    if (!words.length) return [];
+    const wantCompact = compactText(want);
+    const full = [];
+    const loose = [];
+    const counts = new Map(words.map((word) => [word, 0]));
+    for (const entry of entries) {
+      const text = textOf(entry);
+      const compact = compactText(text);
+      const hits = words.filter((word) => text.includes(word) || compact.includes(word));
+      if (!hits.length) continue;
+      if (hits.length === words.length) {
+        const rank = text.startsWith(want) || compact.startsWith(wantCompact) ? 0 : compact.includes(wantCompact) ? 1 : 2;
+        full.push({ entry, rank, partial: false });
+        continue;
+      }
+      for (const word of hits) counts.set(word, counts.get(word) + 1);
+      if (!full.length) loose.push({ entry, hits });
+    }
+    if (full.length) return full.sort((a, b) => a.rank - b.rank).slice(0, limit);
+    // Gần đúng: điểm theo độ hiếm của từ khớp; bỏ từ quá ngắn/từ chung chung.
+    const weight = (word) =>
+      word.length < 3 || SEARCH_SKIP.has(word) ? 0 : Math.log((entries.length + 1) / (counts.get(word) + 1)) + word.length / 10;
+    const scored = loose
+      .map(({ entry, hits }) => ({ entry, score: hits.reduce((sum, word) => sum + weight(word), 0) }))
+      .filter((item) => item.score > 0);
+    if (!scored.length) return [];
+    const best = Math.max(...scored.map((item) => item.score));
+    return scored
+      .filter((item) => item.score >= best * 0.95)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit)
+      .map(({ entry }) => ({ entry, rank: 3, partial: true }));
+  }
+
   function isVinbusRoute(code) {
     return VINBUS_ROUTE.test(String(code || ""));
   }
@@ -167,6 +215,7 @@
     MERGE_METERS,
     metersBetween,
     fold,
+    searchEntries,
     isVinbusRoute,
     samePlace,
     clusterPlaces,
