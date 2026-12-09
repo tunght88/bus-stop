@@ -2655,8 +2655,9 @@ function renderPlan(data) {
     badges.className = "plan-badges";
     for (const leg of option.legs.filter((l) => l.type === "bus")) {
       const badge = document.createElement("span");
-      badge.className = `route-badge${isVinbusFleet(leg.route) ? " vinbus" : ""}`;
-      badge.textContent = leg.route;
+      const metro = leg.mode === "metro";
+      badge.className = `route-badge${metro ? " metro" : isVinbusFleet(leg.route) ? " vinbus" : ""}`;
+      badge.textContent = metro ? `🚆 ${leg.route}` : leg.route;
       badges.append(badge);
     }
     head.append(badges, time, meta);
@@ -2669,18 +2670,28 @@ function renderPlan(data) {
         step.className = "walk";
         step.textContent = `Đi bộ ${formatDistance(leg.meters)} (~${leg.minutes} phút) tới ${leg.to}`;
       } else {
-        step.className = "plan-ride";
+        const metro = leg.mode === "metro";
+        step.className = `plan-ride${metro ? " metro" : ""}`;
         const title = document.createElement("strong");
-        title.textContent = `Tuyến ${leg.route} · ${leg.stops} trạm · ~${leg.minutes} phút`;
+        title.textContent = metro
+          ? `Tàu điện ${leg.route} · ${leg.stops} ga · ~${leg.minutes} phút`
+          : `Tuyến ${leg.route} · ${leg.stops} trạm · ~${leg.minutes} phút`;
         const lines = document.createElement("small");
         lines.textContent = `Lên: ${leg.from.name} → Xuống: ${leg.to.name} · hướng ${cleanTowards(leg.towards)}`;
         let wait = null;
         if (leg.wait) {
           wait = document.createElement("small");
           wait.className = `plan-wait${leg.wait.live ? " live" : ""}`;
-          wait.textContent = leg.wait.live
-            ? `Xe ${leg.wait.plate ? formatPlate(leg.wait.plate) : leg.route} tới trạm ~${planClock((data.at || Date.now()) + leg.wait.busIn * 1000)} · chờ ${leg.wait.minutes < 1 ? "dưới 1" : `~${leg.wait.minutes}`} phút`
-            : `Chưa thấy xe đang tới · tính chờ ~${leg.wait.minutes} phút`;
+          wait.textContent = leg.wait.schedule
+            ? `Theo lịch chạy (chưa có vị trí tàu thật) · tính ~${leg.wait.minutes} phút vào ga và chờ tàu`
+            : leg.wait.live
+              ? `Xe ${leg.wait.plate ? formatPlate(leg.wait.plate) : leg.route} tới trạm ~${planClock((data.at || Date.now()) + leg.wait.busIn * 1000)} · chờ ${leg.wait.minutes < 1 ? "dưới 1" : `~${leg.wait.minutes}`} phút`
+              : `Chưa thấy xe đang tới · tính chờ ~${leg.wait.minutes} phút`;
+        }
+        if (metro) {
+          step.append(title, lines, ...(wait ? [wait] : []));
+          steps.append(step);
+          continue;
         }
         const go = document.createElement("button");
         go.type = "button";

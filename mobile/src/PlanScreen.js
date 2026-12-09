@@ -17,6 +17,7 @@ function hhmm(ms) {
 function waitText(leg, at) {
   const wait = leg.wait;
   if (!wait) return "";
+  if (wait.schedule) return `Theo lịch chạy (chưa có vị trí tàu thật) · tính ~${wait.minutes} phút vào ga và chờ tàu`;
   if (!wait.live) return `Chưa thấy xe đang tới · tính chờ ~${wait.minutes} phút`;
   const bus = wait.plate ? formatPlate(wait.plate) : leg.route;
   const minutes = wait.minutes < 1 ? "dưới 1" : `~${wait.minutes}`;
@@ -164,8 +165,10 @@ export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals
             {option.legs.filter((leg) => leg.type === "bus").map((leg, i) => (
               <View key={i} style={styles.routeRow}>
                 {i ? <Text style={styles.muted}>›</Text> : null}
-                <View style={styles.badge}>
-                  <Text style={styles.badgeText}>{leg.route}</Text>
+                <View style={[styles.badge, leg.mode === "metro" && styles.badgeMetro]}>
+                  <Text style={[styles.badgeText, leg.mode === "metro" && styles.badgeMetroText]}>
+                    {leg.mode === "metro" ? `🚆 ${leg.route}` : leg.route}
+                  </Text>
                 </View>
               </View>
             ))}
@@ -180,7 +183,9 @@ export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals
             ) : (
               <View key={i} style={styles.leg}>
                 <Text style={styles.legTitle}>
-                  🚌 Tuyến {leg.route} · {leg.stops} trạm · ~{leg.minutes} phút
+                  {leg.mode === "metro"
+                    ? `🚆 Tàu điện ${leg.route} · ${leg.stops} ga · ~${leg.minutes} phút`
+                    : `🚌 Tuyến ${leg.route} · ${leg.stops} trạm · ~${leg.minutes} phút`}
                 </Text>
                 <Text style={styles.legLine}>Lên: {leg.from.name}</Text>
                 <Text style={styles.legLine}>Xuống: {leg.to.name}</Text>
@@ -191,9 +196,11 @@ export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals
                   <Text style={leg.wait.live ? styles.waitLive : styles.muted}>{waitText(leg, result.at)}</Text>
                 ) : null}
                 <View style={styles.legButtons}>
-                  <Pressable style={styles.small} onPress={() => onShowArrivals(leg.from, leg.route)}>
-                    <Text style={styles.smallText}>Xe {leg.route} sắp tới</Text>
-                  </Pressable>
+                  {leg.mode === "metro" ? null : (
+                    <Pressable style={styles.small} onPress={() => onShowArrivals(leg.from, leg.route)}>
+                      <Text style={styles.smallText}>Xe {leg.route} sắp tới</Text>
+                    </Pressable>
+                  )}
                   <Pressable style={styles.small} onPress={() => alertArrive(leg.to)}>
                     <Text style={styles.smallText}>🔔 Báo khi sắp xuống</Text>
                   </Pressable>
@@ -237,6 +244,8 @@ const styles = StyleSheet.create({
   routeRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   badge: { minWidth: 44, paddingHorizontal: 6, height: 30, borderRadius: 8, backgroundColor: colors.yellow, alignItems: "center", justifyContent: "center" },
   badgeText: { fontSize: 14, fontWeight: "800", color: colors.ink },
+  badgeMetro: { backgroundColor: "#0b6aa2" },
+  badgeMetroText: { color: "#fff" },
   walk: { fontSize: 13, color: colors.muted },
   leg: { borderLeftWidth: 3, borderColor: colors.yellow, paddingLeft: 10, gap: 2 },
   legTitle: { fontSize: 14, fontWeight: "800", color: colors.ink },

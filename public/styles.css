@@ -897,6 +897,16 @@ button {
   color: #fff;
 }
 
+.route-badge.metro,
+.plan-option header .route-badge.metro {
+  background: #0b6aa2;
+  color: #fff;
+}
+
+.plan-option li.plan-ride.metro {
+  border-left-color: #0b6aa2;
+}
+
 .bus h3 {
   margin: 0 0 4px;
   font-size: 14px;
