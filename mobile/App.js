@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   AppState,
   BackHandler,
   FlatList,
@@ -16,13 +17,34 @@ import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
-import { live, loadBundle, searchStops, stopsNear } from "./src/data";
-import { clock, formatMeters, formatPlate, formatSeconds, sortRoutes } from "./src/format";
+import { loadBundle, searchStops, stopsNear } from "./src/data";
+import {
+  arriveAt,
+  CATCH_TEXT,
+  catchState,
+  clock,
+  formatMeters,
+  formatPlate,
+  formatSeconds,
+  formatWalk,
+  sortRoutes,
+} from "./src/format";
 import { colors } from "./src/theme";
 import MapScreen from "./src/MapScreen";
 import { SERVER } from "./src/net";
 import { installNetLog } from "./src/netlog";
 import NetworkLog from "./src/NetworkLog";
+import places from "./shared/public/places";
+import { fetchArrivals } from "./src/arrivals";
+import useUserLocation from "./src/useUserLocation";
+import Commutes, { COMMUTE_MAX, commuteKey } from "./src/Commutes";
+import AlertsBar from "./src/AlertsBar";
+import PlanScreen from "./src/PlanScreen";
+import { addAlert, ARRIVE_METERS } from "./src/alerts";
+
+const { metersBetween } = places;
+const NEAREST_METERS = 300; // mở app gần điểm dừng hơn mức này thì tự chọn điểm đó
+const WALK_SHOW_METERS = 2000; // xa hơn thì không tính "kịp/không kịp"
 
 // Ghi lại mọi request ngay từ đầu (xem ở nút "Mạng" trên đầu màn hình).
 installNetLog();
@@ -30,11 +52,21 @@ installNetLog();
 const REFRESH_MS = 15000;
 const STOP_KEY = "bus-stop";
 const FAVORITES_KEY = "bus-favorites";
+const RECENT_KEY = "bus-recent";
+const FAV_ROUTES_KEY = "bus-fav-routes";
+const COMMUTES_KEY = "bus-commutes";
+
+function routeCode(value) {
+  const code = String(value || "").trim().toUpperCase();
+  return /^[A-Z0-9]{1,10}$/.test(code) ? code : "";
+}
+const RECENT_MAX = 10;
 
 const TITLES = {
   arrivals: "Xe sắp tới điểm dừng",
   map: "Xe trên bản đồ",
   search: "Tìm điểm dừng",
+  plan: "Tìm đường đi xe buýt",
   favorites: "Điểm đã lưu",
   network: "Nhật ký mạng",
 };
@@ -82,20 +114,46 @@ function Main() {
   }, []);
   const [stop, setStop] = useState(null);
   const [favorites, setFavorites] = useState([]);
+  const [recent, setRecent] = useState([]); // điểm xem/tìm gần đây, mới nhất trước
+  const [favRoutes, setFavRoutes] = useState([]); // mã tuyến yêu thích
+  const [commutes, setCommutes] = useState([]); // chuyến quen: [{ stop, route }]
+  const [stopRoute, setStopRoute] = useState(""); // tuyến lọc sẵn khi mở điểm (từ chuyến quen / tìm đường)
+  const [nearNote, setNearNote] = useState(null); // { meters, previous } khi app tự chọn điểm gần nhất
   const [mapFocus, setMapFocus] = useState(null); // { fleet, plate } từ màn Xe sắp tới
+  const { pos: userPos } = useUserLocation();
+  const stopLoaded = useRef(false); // đã đọc điểm lưu từ máy chưa
+  const autoPicked = useRef(false); // chỉ tự chọn điểm gần nhất một lần mỗi lần mở app
+  const stopRef = useRef(null);
+  stopRef.current = stop;
 
   useEffect(() => {
     // Máy chủ miễn phí ngủ khi không ai dùng: đánh thức ngay khi mở app, tới lúc mở Bản đồ là sẵn.
     fetch(`${SERVER}/`, { method: "HEAD" }).catch(() => {});
     (async () => {
       try {
-        const [savedStop, savedFavorites] = await Promise.all([
+        const [savedStop, savedFavorites, savedRecent, savedRoutes, savedCommutes] = await Promise.all([
           AsyncStorage.getItem(STOP_KEY),
           AsyncStorage.getItem(FAVORITES_KEY),
+          AsyncStorage.getItem(RECENT_KEY),
+          AsyncStorage.getItem(FAV_ROUTES_KEY),
+          AsyncStorage.getItem(COMMUTES_KEY),
         ]);
-        if (savedStop) setStop(JSON.parse(savedStop));
+        if (savedCommutes) {
+          const list = JSON.parse(savedCommutes);
+          if (Array.isArray(list)) setCommutes(list.filter((item) => item?.stop?.name && routeCode(item.route)).slice(0, COMMUTE_MAX));
+        }
+        if (savedRoutes) {
+          const list = JSON.parse(savedRoutes);
+          if (Array.isArray(list)) setFavRoutes([...new Set(list.map(routeCode).filter(Boolean))]);
+        }
+        if (savedStop && !autoPicked.current) setStop(JSON.parse(savedStop));
         if (savedFavorites) setFavorites(JSON.parse(savedFavorites));
+        if (savedRecent) {
+          const list = JSON.parse(savedRecent);
+          if (Array.isArray(list)) setRecent(list.filter((item) => item && item.name).slice(0, RECENT_MAX));
+        }
       } catch {}
+      stopLoaded.current = true;
     })();
     loadBundle()
       .then(() => setReady(true))
@@ -107,11 +165,81 @@ function Main() {
     setTab("map");
   }, []);
 
-  const chooseStop = useCallback((next) => {
+  // Mở app ở gần một điểm dừng (≤ 300 m): tự chọn điểm đó, nhớ điểm cũ để quay lại được.
+  useEffect(() => {
+    if (autoPicked.current || !stopLoaded.current || !ready || !userPos) return;
+    const nearest = stopsNear(userPos.lat, userPos.lng, NEAREST_METERS, 1)[0];
+    autoPicked.current = true;
+    if (!nearest) return;
+    const previous = stopRef.current;
+    if (previous && sameStop(previous, nearest)) return;
+    const { meters, ...picked } = nearest;
+    setStop(picked);
+    setStopRoute("");
+    setNearNote({ meters, previous: previous || null });
+  }, [ready, userPos]);
+
+  const chooseStop = useCallback((next, route = "") => {
     setStop(next);
+    setStopRoute(routeCode(route));
+    setNearNote(null);
     setMapFocus(null);
     setTab("arrivals");
     AsyncStorage.setItem(STOP_KEY, JSON.stringify(next)).catch(() => {});
+    setRecent((list) => {
+      const updated = [next, ...list.filter((item) => !sameStop(item, next))].slice(0, RECENT_MAX);
+      AsyncStorage.setItem(RECENT_KEY, JSON.stringify(updated)).catch(() => {});
+      return updated;
+    });
+  }, []);
+
+  const toggleFavRoute = useCallback((value, keep = false) => {
+    const code = routeCode(value);
+    if (!code) return;
+    setFavRoutes((list) => {
+      if (keep && list.includes(code)) return list;
+      const next = list.includes(code) ? list.filter((item) => item !== code) : [...list, code];
+      AsyncStorage.setItem(FAV_ROUTES_KEY, JSON.stringify(next)).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  const saveCommutes = (next) => {
+    AsyncStorage.setItem(COMMUTES_KEY, JSON.stringify(next)).catch(() => {});
+    return next;
+  };
+
+  const toggleCommute = useCallback((target, route) => {
+    const code = routeCode(route);
+    if (!target || !code) return;
+    const entry = {
+      stop: { id: target.id || "", name: target.name, address: target.address || "", lat: target.lat, lng: target.lng, routes: target.routes || [] },
+      route: code,
+    };
+    const key = commuteKey(entry);
+    setCommutes((list) =>
+      saveCommutes(
+        list.some((item) => commuteKey(item) === key)
+          ? list.filter((item) => commuteKey(item) !== key)
+          : [...list, entry].slice(-COMMUTE_MAX)
+      )
+    );
+  }, []);
+
+  const removeCommute = useCallback((item) => {
+    Alert.alert("Bỏ chuyến quen?", `Tuyến ${item.route} tại ${item.stop.name}`, [
+      { text: "Giữ lại", style: "cancel" },
+      {
+        text: "Bỏ",
+        style: "destructive",
+        onPress: () => setCommutes((list) => saveCommutes(list.filter((x) => commuteKey(x) !== commuteKey(item)))),
+      },
+    ]);
+  }, []);
+
+  const clearRecent = useCallback(() => {
+    setRecent([]);
+    AsyncStorage.removeItem(RECENT_KEY).catch(() => {});
   }, []);
 
   const toggleFavorite = useCallback((target) => {
@@ -142,32 +270,55 @@ function Main() {
           <Text style={[styles.netButtonText, tab === "network" && styles.tabTextActive]}>Mạng</Text>
         </Pressable>
       </View>
+      <AlertsBar />
       <View style={styles.body}>
         {tab === "arrivals" && (
           <Arrivals
             stop={stop}
+            initialFilter={stopRoute}
             isFavorite={isFavorite}
             onFavorite={() => stop && toggleFavorite(stop)}
             onSearch={() => setTab("search")}
             onMap={openMap}
+            favRoutes={favRoutes}
+            onToggleRoute={toggleFavRoute}
+            commutes={commutes}
+            onToggleCommute={toggleCommute}
+            onOpenCommute={(item) => chooseStop(item.stop, item.route)}
+            onRemoveCommute={removeCommute}
+            userPos={userPos}
+            nearNote={nearNote}
+            onBackToPrevious={() => nearNote?.previous && chooseStop(nearNote.previous)}
           />
         )}
+        <View style={{ flex: 1, display: tab === "plan" ? "flex" : "none" }}>
+          <PlanScreen ready={ready} userPos={userPos} currentStop={stop} onShowArrivals={(target, route) => chooseStop(target, route)} />
+        </View>
         {tab === "map" && (
           <MapScreen stop={stop} focus={mapFocus} onFocusDone={() => setMapFocus(null)} onPickStop={chooseStop} />
         )}
         {tab === "search" && (
-          <Search ready={ready} error={bundleError} onPick={chooseStop} />
+          <Search ready={ready} error={bundleError} onPick={chooseStop} recent={recent} onClearRecent={clearRecent} />
         )}
         {tab === "favorites" && (
-          <Favorites list={favorites} current={stop} onPick={chooseStop} onRemove={toggleFavorite} />
+          <Favorites
+            list={favorites}
+            current={stop}
+            onPick={chooseStop}
+            onRemove={toggleFavorite}
+            routes={favRoutes}
+            onToggleRoute={toggleFavRoute}
+            onMap={openMap}
+          />
         )}
         {tab === "network" && <NetworkLog />}
       </View>
       <View style={styles.tabs}>
-        <TabButton label="Xe sắp tới" active={tab === "arrivals"} onPress={() => setTab("arrivals")} />
+        <TabButton label="Sắp tới" active={tab === "arrivals"} onPress={() => setTab("arrivals")} />
         <TabButton label="Bản đồ" active={tab === "map"} onPress={() => setTab("map")} />
+        <TabButton label="Tìm đường" active={tab === "plan"} onPress={() => setTab("plan")} />
         <TabButton label="Tìm điểm" active={tab === "search"} onPress={() => setTab("search")} />
-        <TabButton label={`Yêu thích (${favorites.length})`} active={tab === "favorites"} onPress={() => setTab("favorites")} />
+        <TabButton label={`Yêu thích ${favorites.length + favRoutes.length}`} active={tab === "favorites"} onPress={() => setTab("favorites")} />
       </View>
     </SafeAreaView>
   );
@@ -196,19 +347,45 @@ function groupByFleet(rows) {
   );
 }
 
-function Arrivals({ stop, isFavorite, onFavorite, onSearch, onMap }) {
+function Arrivals({
+  stop,
+  initialFilter,
+  isFavorite,
+  onFavorite,
+  onSearch,
+  onMap,
+  favRoutes,
+  onToggleRoute,
+  commutes,
+  onToggleCommute,
+  onOpenCommute,
+  onRemoveCommute,
+  userPos,
+  nearNote,
+  onBackToPrevious,
+}) {
   const [data, setData] = useState(null);
   const [status, setStatus] = useState("");
   const [loading, setLoading] = useState(false);
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useState(initialFilter || "");
   const busy = useRef(false);
+  const initialRef = useRef(initialFilter);
+  initialRef.current = initialFilter;
+
+  // Khoảng cách đi bộ từ vị trí hiện tại tới điểm (để báo kịp/không kịp).
+  const walkMeters = useMemo(() => {
+    if (!stop || !userPos) return null;
+    const meters = metersBetween(userPos.lat, userPos.lng, Number(stop.lat), Number(stop.lng));
+    return Number.isFinite(meters) && meters <= WALK_SHOW_METERS ? meters : null;
+  }, [stop, userPos]);
 
   const load = useCallback(async () => {
     if (!stop || busy.current) return;
     busy.current = true;
     setLoading(true);
     try {
-      const result = await live.mergedArrivals(stop.id || "", stop.lat, stop.lng, stop.routes || []);
+      // Hỏi server trước (nhanh); gọi thẳng VinBus từ điện thoại có lúc mất 15–25 giây.
+      const result = await fetchArrivals(stop);
       setData(result);
       setStatus(`${result.dt.length} xe · cập nhật ${clock()}`);
     } catch (error) {
@@ -221,7 +398,7 @@ function Arrivals({ stop, isFavorite, onFavorite, onSearch, onMap }) {
 
   useEffect(() => {
     setData(null);
-    setFilter("");
+    setFilter(initialRef.current || "");
     setStatus("");
     if (!stop) return undefined;
     load();
@@ -249,14 +426,57 @@ function Arrivals({ stop, isFavorite, onFavorite, onSearch, onMap }) {
     [data, filter]
   );
 
+  const commuteOn = Boolean(filter) && commutes.some((item) => sameStop(item.stop, stop) && item.route === filter);
+
+  const alertBus = (route) => {
+    const set = async (minutes) => {
+      const problem = await addAlert({
+        kind: "bus",
+        stop: { id: stop.id || "", name: stop.name, lat: stop.lat, lng: stop.lng },
+        route,
+        minutes,
+      });
+      if (problem) Alert.alert("Chưa bật được", problem);
+    };
+    Alert.alert(`Báo khi xe ${route} sắp tới`, `Tại ${stop.name}. Báo khi xe còn:`, [
+      { text: "3 phút", onPress: () => set(3) },
+      { text: "5 phút", onPress: () => set(5) },
+      { text: "10 phút", onPress: () => set(10) },
+    ], { cancelable: true });
+  };
+
+  const alertArrive = () => {
+    Alert.alert(
+      "Báo khi sắp tới điểm này?",
+      `Dùng khi bạn đang ngồi trên xe: app báo khi còn ~${ARRIVE_METERS} m tới ${stop.name}, kể cả khi tắt màn hình.`,
+      [
+        { text: "Hủy", style: "cancel" },
+        {
+          text: "Bật",
+          onPress: async () => {
+            const problem = await addAlert({
+              kind: "arrive",
+              stop: { id: stop.id || "", name: stop.name, lat: stop.lat, lng: stop.lng },
+              meters: ARRIVE_METERS,
+            });
+            if (problem) Alert.alert("Chưa bật được", problem);
+          },
+        },
+      ]
+    );
+  };
+
   if (!stop) {
     return (
-      <View style={styles.empty}>
-        <Text style={styles.emptyText}>Chưa chọn điểm dừng.</Text>
-        <Pressable style={styles.primary} onPress={onSearch}>
-          <Text style={styles.primaryText}>Tìm điểm dừng</Text>
-        </Pressable>
-      </View>
+      <ScrollView contentContainerStyle={styles.scroll}>
+        <Commutes list={commutes} onOpen={onOpenCommute} onRemove={onRemoveCommute} />
+        <View style={styles.empty}>
+          <Text style={styles.emptyText}>Chưa chọn điểm dừng.</Text>
+          <Pressable style={styles.primary} onPress={onSearch}>
+            <Text style={styles.primaryText}>Tìm điểm dừng</Text>
+          </Pressable>
+        </View>
+      </ScrollView>
     );
   }
 
@@ -265,6 +485,19 @@ function Arrivals({ stop, isFavorite, onFavorite, onSearch, onMap }) {
       contentContainerStyle={styles.scroll}
       refreshControl={<RefreshControl refreshing={loading && Boolean(data)} onRefresh={load} />}
     >
+      <Commutes list={commutes} onOpen={onOpenCommute} onRemove={onRemoveCommute} />
+      {nearNote ? (
+        <View style={styles.nearNote}>
+          <Text style={styles.nearText}>📍 Điểm gần bạn nhất · {formatMeters(nearNote.meters)}</Text>
+          {nearNote.previous ? (
+            <Pressable onPress={onBackToPrevious} hitSlop={6} style={{ flexShrink: 1 }}>
+              <Text style={styles.mapLink} numberOfLines={1}>
+                ‹ Về {nearNote.previous.name}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
       <View style={styles.card}>
         <View style={styles.stopHead}>
           <View style={{ flex: 1 }}>
@@ -283,6 +516,23 @@ function Arrivals({ stop, isFavorite, onFavorite, onSearch, onMap }) {
           ))}
         </ScrollView>
         <Text style={styles.status}>{loading && !data ? "Đang cập nhật…" : status}</Text>
+        {walkMeters != null ? <Text style={styles.walkLine}>🚶 Từ chỗ bạn: {formatWalk(walkMeters)}</Text> : null}
+        <View style={styles.cardActions}>
+          {filter ? (
+            <Pressable
+              onPress={() => onToggleCommute(stop, filter)}
+              style={[styles.small, commuteOn && styles.smallOn]}
+              accessibilityLabel={commuteOn ? "Bỏ chuyến quen" : "Lưu chuyến quen"}
+            >
+              <Text style={styles.smallText}>{commuteOn ? `★ Chuyến quen: ${filter}` : `☆ Lưu chuyến quen: tuyến ${filter}`}</Text>
+            </Pressable>
+          ) : (
+            <Text style={styles.hintSmall}>Chọn một tuyến để lưu "chuyến quen".</Text>
+          )}
+          <Pressable onPress={alertArrive} style={styles.small}>
+            <Text style={styles.smallText}>🔔 Báo khi tới gần điểm này</Text>
+          </Pressable>
+        </View>
       </View>
 
       {!data && loading ? <ActivityIndicator style={{ marginTop: 24 }} color={colors.ink} /> : null}
@@ -292,13 +542,21 @@ function Arrivals({ stop, isFavorite, onFavorite, onSearch, onMap }) {
         </Text>
       ) : null}
       {groupByFleet(rows).map((group) => (
-        <FleetCard key={group.fleet} group={group} onMap={onMap} />
+        <FleetCard
+          key={group.fleet}
+          group={group}
+          onMap={onMap}
+          favRoutes={favRoutes}
+          onToggleRoute={onToggleRoute}
+          onAlert={alertBus}
+          walkMeters={walkMeters}
+        />
       ))}
       {depot.length ? (
         <View style={styles.depot}>
           <Text style={styles.depotTitle}>Xe sắp về bến — quay đầu sẽ qua điểm này</Text>
           {groupByFleet(depot).map((group) => (
-            <FleetCard key={`depot-${group.fleet}`} group={group} onMap={onMap} />
+            <FleetCard key={`depot-${group.fleet}`} group={group} onMap={onMap} favRoutes={favRoutes} onToggleRoute={onToggleRoute} />
           ))}
         </View>
       ) : null}
@@ -315,8 +573,10 @@ function Chip({ label, active, onPress }) {
 }
 
 // Bấm đầu thẻ: xem cả tuyến trên bản đồ; bấm một xe: đưa bản đồ tới xe đó.
-function FleetCard({ group, onMap }) {
+function FleetCard({ group, onMap, favRoutes, onToggleRoute, onAlert, walkMeters }) {
   const first = group.buses[0];
+  const code = routeCode(group.fleet);
+  const starred = Boolean(code) && favRoutes.includes(code);
   return (
     <View style={styles.fleet}>
       <Pressable
@@ -335,20 +595,47 @@ function FleetCard({ group, onMap }) {
             {group.buses.length} xe · gần nhất {formatSeconds(first.TimeRemained)}
           </Text>
         </View>
+        {code ? (
+          <Pressable
+            onPress={() => onToggleRoute(code)}
+            hitSlop={8}
+            style={[styles.starButton, starred && styles.iconButtonOn]}
+            accessibilityLabel={starred ? `Bỏ tuyến ${code} khỏi yêu thích` : `Lưu tuyến ${code} vào yêu thích`}
+          >
+            <Text style={styles.starText}>{starred ? "★" : "☆"}</Text>
+          </Pressable>
+        ) : null}
+        {code && onAlert ? (
+          <Pressable
+            onPress={() => onAlert(code)}
+            hitSlop={8}
+            style={styles.starButton}
+            accessibilityLabel={`Báo khi xe ${code} sắp tới`}
+          >
+            <Text style={styles.bellText}>🔔</Text>
+          </Pressable>
+        ) : null}
         <Text style={styles.mapLink}>Bản đồ ›</Text>
       </Pressable>
       {group.buses.map((bus, index) => {
         const soon = Number(bus.TimeRemained) < 180;
+        const state = walkMeters != null ? catchState(bus.TimeRemained, walkMeters) : "";
         return (
           <Pressable
             key={`${bus.BienKiemSoat}-${index}`}
             onPress={() => onMap?.(group.fleet, bus.BienKiemSoat)}
             style={({ pressed }) => [styles.busRow, soon && styles.busSoon, pressed && styles.pressed]}
           >
-            <Text style={styles.plate}>{formatPlate(bus.BienKiemSoat)}</Text>
-            <Text style={styles.eta}>
-              {[formatSeconds(bus.TimeRemained), formatMeters(bus.PartRemained)].filter(Boolean).join(" · ")}
-            </Text>
+            <View>
+              <Text style={styles.plate}>{formatPlate(bus.BienKiemSoat)}</Text>
+              {state ? <Text style={[styles.catch, styles[`catch_${state}`]]}>{CATCH_TEXT[state]}</Text> : null}
+            </View>
+            <View style={{ alignItems: "flex-end" }}>
+              <Text style={styles.eta}>
+                {[formatSeconds(bus.TimeRemained), formatMeters(bus.PartRemained)].filter(Boolean).join(" · ")}
+              </Text>
+              <Text style={styles.at}>{arriveAt(bus.TimeRemained)}</Text>
+            </View>
           </Pressable>
         );
       })}
@@ -357,7 +644,7 @@ function FleetCard({ group, onMap }) {
 }
 
 // ---- Tìm điểm ----
-function Search({ ready, error, onPick }) {
+function Search({ ready, error, onPick, recent, onClearRecent }) {
   const [query, setQuery] = useState("");
   const [near, setNear] = useState(null);
   const [locating, setLocating] = useState(false);
@@ -402,7 +689,9 @@ function Search({ ready, error, onPick }) {
     );
   }
 
-  const list = query.trim().length >= 2 ? results : near || [];
+  const searching = query.trim().length >= 2;
+  const showRecent = !searching && !near && recent.length > 0;
+  const list = searching ? results : near || recent;
   return (
     <View style={{ flex: 1 }}>
       <View style={styles.searchBar}>
@@ -419,7 +708,15 @@ function Search({ ready, error, onPick }) {
         </Pressable>
       </View>
       {locError ? <Text style={styles.note}>{locError}</Text> : null}
-      {query.trim().length >= 2 && !results.length ? <Text style={styles.note}>Không tìm thấy điểm nào.</Text> : null}
+      {searching && !results.length ? <Text style={styles.note}>Không tìm thấy điểm nào.</Text> : null}
+      {showRecent ? (
+        <View style={styles.recentHead}>
+          <Text style={styles.recentTitle}>Gần đây</Text>
+          <Pressable onPress={onClearRecent} hitSlop={8} accessibilityLabel="Xóa điểm gần đây">
+            <Text style={styles.mapLink}>Xóa</Text>
+          </Pressable>
+        </View>
+      ) : null}
       <FlatList
         data={list}
         keyExtractor={(item, i) => `${item.id || item.name}-${i}`}
@@ -447,30 +744,72 @@ function StopRow({ stop, onPress, right }) {
 }
 
 // ---- Yêu thích ----
-function Favorites({ list, current, onPick, onRemove }) {
-  if (!list.length) {
-    return (
-      <View style={styles.empty}>
-        <Text style={styles.emptyText}>Chưa lưu điểm nào. Bấm ☆ ở màn Xe sắp tới để lưu.</Text>
-      </View>
-    );
-  }
+function Favorites({ list, current, onPick, onRemove, routes, onToggleRoute, onMap }) {
+  const [code, setCode] = useState("");
+  const addRoute = () => {
+    const next = routeCode(code);
+    if (!next) return;
+    onToggleRoute(next, true);
+    setCode("");
+  };
   return (
-    <FlatList
-      data={list}
-      keyExtractor={(item, i) => `${item.id || item.name}-${i}`}
-      renderItem={({ item }) => (
-        <StopRow
-          stop={item}
-          onPress={() => onPick(item)}
-          right={
-            <Pressable onPress={() => onRemove(item)} style={styles.remove} accessibilityLabel="Bỏ lưu">
-              <Text style={styles.removeText}>{sameStop(item, current) ? "★" : "✕"}</Text>
-            </Pressable>
-          }
+    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 24 }}>
+      <Text style={styles.sectionTitle}>Tuyến yêu thích</Text>
+      <View style={styles.searchBar}>
+        <TextInput
+          value={code}
+          onChangeText={setCode}
+          onSubmitEditing={addRoute}
+          placeholder="Mã tuyến, vd: 32"
+          autoCapitalize="characters"
+          autoCorrect={false}
+          maxLength={10}
+          returnKeyType="done"
+          style={styles.input}
         />
+        <Pressable style={styles.secondary} onPress={addRoute}>
+          <Text style={styles.secondaryText}>Thêm</Text>
+        </Pressable>
+      </View>
+      {routes.length ? (
+        <View style={styles.routeGrid}>
+          {routes.map((item) => (
+            <View key={item} style={styles.routeItem}>
+              <Pressable
+                onPress={() => onMap(item)}
+                style={({ pressed }) => [styles.badge, pressed && styles.pressed]}
+                accessibilityLabel={`Xem tuyến ${item} trên bản đồ`}
+              >
+                <Text style={styles.badgeText}>{item}</Text>
+              </Pressable>
+              <Pressable onPress={() => onToggleRoute(item)} style={styles.remove} accessibilityLabel={`Bỏ tuyến ${item}`}>
+                <Text style={styles.removeText}>✕</Text>
+              </Pressable>
+            </View>
+          ))}
+        </View>
+      ) : (
+        <Text style={styles.note}>Chưa có tuyến nào. Bấm ☆ trên thẻ tuyến ở màn Xe sắp tới, hoặc nhập mã tuyến.</Text>
       )}
-    />
+
+      <Text style={styles.sectionTitle}>Điểm yêu thích</Text>
+      {list.length ? (
+        list.map((item, i) => (
+          <StopRow
+            key={`${item.id || item.name}-${i}`}
+            stop={item}
+            onPress={() => onPick(item)}
+            right={
+              <Pressable onPress={() => onRemove(item)} style={styles.remove} accessibilityLabel="Bỏ lưu">
+                <Text style={styles.removeText}>{sameStop(item, current) ? "★" : "✕"}</Text>
+              </Pressable>
+            }
+          />
+        ))
+      ) : (
+        <Text style={styles.note}>Chưa lưu điểm nào. Bấm ☆ ở màn Xe sắp tới để lưu.</Text>
+      )}
+    </ScrollView>
   );
 }
 
@@ -527,6 +866,27 @@ const styles = StyleSheet.create({
   secondaryText: { fontWeight: "700", color: colors.ink },
   stopRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderColor: colors.line, backgroundColor: colors.card },
   stopRowName: { fontSize: 15, fontWeight: "700", color: colors.ink },
+  bellText: { fontSize: 15 },
+  catch: { fontSize: 11, fontWeight: "800", marginTop: 2 },
+  catch_ok: { color: colors.green },
+  catch_hurry: { color: "#b7791f" },
+  catch_miss: { color: colors.red },
+  at: { fontSize: 12, color: colors.muted, fontVariant: ["tabular-nums"] },
+  walkLine: { marginTop: 6, fontSize: 13, color: colors.ink, fontWeight: "600" },
+  cardActions: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 10 },
+  small: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.paper },
+  smallOn: { backgroundColor: colors.yellowSoft, borderColor: colors.yellow },
+  smallText: { fontSize: 12, fontWeight: "700", color: colors.ink },
+  hintSmall: { fontSize: 12, color: colors.muted, alignSelf: "center" },
+  nearNote: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8, paddingHorizontal: 4 },
+  nearText: { fontSize: 13, fontWeight: "700", color: colors.green },
+  sectionTitle: { fontSize: 15, fontWeight: "800", color: colors.ink, paddingHorizontal: 16, paddingTop: 16 },
+  routeGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 12 },
+  routeItem: { flexDirection: "row", alignItems: "center", backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line, borderRadius: 14, padding: 4 },
+  starButton: { width: 36, height: 36, borderRadius: 18, borderWidth: 1, borderColor: colors.line, alignItems: "center", justifyContent: "center" },
+  starText: { fontSize: 18, color: colors.ink },
+  recentHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 16, paddingBottom: 6 },
+  recentTitle: { fontSize: 13, fontWeight: "700", color: colors.muted },
   remove: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
   removeText: { fontSize: 18, color: colors.muted },
 });

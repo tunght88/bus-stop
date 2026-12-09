@@ -266,6 +266,26 @@ button {
   background: #fff8e8;
 }
 
+.stop-list .stop-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 8px;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.stop-list .stop-list-head button {
+  width: auto;
+  border: 0;
+  padding: 4px 6px;
+  background: transparent;
+  color: #1d4ed8;
+  font: inherit;
+  cursor: pointer;
+}
+
 .stop-list strong {
   display: block;
 }
@@ -354,6 +374,316 @@ button {
 .favorite-remove {
   color: var(--muted);
   padding: 8px;
+}
+
+.fav-routes-head {
+  margin-top: 22px;
+}
+
+.fav-route-form {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.fav-route-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font: inherit;
+}
+
+.fav-route-form button {
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--ink);
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.fav-route-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+}
+
+.fav-route-list li {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 4px;
+  background: #fff;
+}
+
+.fav-route-list .route-badge {
+  min-width: 56px;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.fleet-tools {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.fleet-star {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.fleet-star:hover {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+
+.fleet-star.on {
+  color: #b7791f;
+  border-color: #f0b429;
+  background: #fff8e8;
+}
+
+.fleet-star.on .icon {
+  fill: currentColor;
+}
+
+.fleet-commute.on .icon {
+  fill: none;
+  stroke-width: 2.6;
+}
+
+/* Chuyến quen */
+.commutes {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 14px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fffdf7;
+}
+
+.commutes-title {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.commute {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  padding: 6px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.commute:hover {
+  background: #fff8e8;
+}
+
+.commute .route-badge {
+  min-width: 48px;
+  min-height: 36px;
+  padding: 0 6px;
+  font-size: 15px;
+}
+
+.commute-info strong,
+.commute-info small {
+  display: block;
+}
+
+.commute-info small {
+  color: var(--muted);
+}
+
+.commute-eta {
+  font-size: 16px;
+}
+
+.commute-eta.soon {
+  color: #b42318;
+}
+
+.commute-remove {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--muted);
+}
+
+.near-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+  align-items: center;
+  margin: 0 0 10px;
+  color: var(--green);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.link-button {
+  border: 0;
+  background: transparent;
+  color: #1d4ed8;
+  font: inherit;
+  cursor: pointer;
+}
+
+.walk-line {
+  margin: 6px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.catch {
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.catch.ok {
+  color: var(--green);
+}
+
+.catch.hurry {
+  color: #b7791f;
+}
+
+.catch.miss {
+  color: #b42318;
+}
+
+/* Tìm đường */
+.plan-panel {
+  padding: 16px;
+}
+
+.plan-form {
+  display: grid;
+  gap: 8px;
+}
+
+.plan-swap {
+  justify-self: end;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: #fff;
+  font-size: 18px;
+  cursor: pointer;
+}
+
+.plan-form > button[type="submit"] {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--ink);
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.plan-results {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.plan-option {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+}
+
+.plan-option header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.plan-option header strong {
+  font-size: 18px;
+}
+
+.plan-option header span:last-child {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.plan-badges {
+  display: flex;
+  gap: 4px;
+}
+
+.plan-badges .route-badge {
+  min-width: 44px;
+  min-height: 30px;
+  padding: 0 6px;
+  font-size: 14px;
+}
+
+.plan-option ol {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan-option li.walk {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.plan-option li.plan-ride {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  padding-left: 10px;
+  border-left: 3px solid var(--yellow);
+}
+
+.plan-option li.plan-ride small {
+  color: var(--muted);
 }
 
 .favorite-remove:hover {

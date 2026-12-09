@@ -1,0 +1,225 @@
+// Tìm đường A → B bằng xe buýt (server tính: đi thẳng hoặc đổi tuyến một lần).
+import { useState } from "react";
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { searchStops } from "./data";
+import { formatMeters } from "./format";
+import { serverJson } from "./net";
+import { addAlert, ARRIVE_METERS } from "./alerts";
+import { colors } from "./theme";
+
+const HERE = { here: true, name: "Vị trí của tôi" };
+
+function PlacePicker({ label, value, onChange, allowHere, ready }) {
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const results = open && ready && query.trim().length >= 2 ? searchStops(query, 12) : [];
+  return (
+    <View style={styles.picker}>
+      <Text style={styles.pickerLabel}>{label}</Text>
+      {open ? (
+        <View>
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            autoFocus
+            placeholder="Tên điểm dừng, phố… (vd: Cầu Giấy)"
+            autoCorrect={false}
+            style={styles.input}
+          />
+          {allowHere ? (
+            <Pressable
+              style={styles.result}
+              onPress={() => {
+                onChange(HERE);
+                setOpen(false);
+              }}
+            >
+              <Text style={styles.resultName}>📍 Vị trí của tôi</Text>
+            </Pressable>
+          ) : null}
+          {results.map((stop, i) => (
+            <Pressable
+              key={`${stop.id || stop.name}-${i}`}
+              style={styles.result}
+              onPress={() => {
+                onChange(stop);
+                setQuery("");
+                setOpen(false);
+              }}
+            >
+              <Text style={styles.resultName}>{stop.name}</Text>
+              <Text style={styles.muted} numberOfLines={1}>
+                {[stop.address, (stop.routes || []).join(", ")].filter(Boolean).join(" · ")}
+              </Text>
+            </Pressable>
+          ))}
+          <Pressable onPress={() => setOpen(false)} style={styles.result}>
+            <Text style={styles.muted}>Đóng</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <Pressable onPress={() => setOpen(true)} style={styles.value}>
+          <Text style={[styles.valueText, !value && styles.muted]} numberOfLines={1}>
+            {value ? (value.here ? "📍 Vị trí của tôi" : value.name) : "Chọn điểm…"}
+          </Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
+export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals }) {
+  const [from, setFrom] = useState(HERE);
+  const [to, setTo] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState("");
+
+  const point = (place) => (place?.here ? userPos : place);
+
+  const search = async () => {
+    const a = point(from);
+    const b = point(to);
+    setError("");
+    if (!a || !b) {
+      setError(from?.here && !userPos ? "Chưa có vị trí của bạn. Bật vị trí hoặc chọn điểm đi." : "Chọn điểm đi và điểm đến.");
+      return;
+    }
+    setLoading(true);
+    setResult(null);
+    try {
+      const data = await serverJson(
+        `/api/plan?fromLat=${a.lat}&fromLng=${a.lng}&toLat=${b.lat}&toLng=${b.lng}`,
+        30000
+      );
+      setResult(data);
+    } catch (e) {
+      setError(e.message || "Không tìm được đường.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const swap = () => {
+    if (to?.here) return;
+    setFrom(to);
+    setTo(from?.here ? null : from);
+    setResult(null);
+  };
+
+  const alertArrive = async (stop) => {
+    const problem = await addAlert({ kind: "arrive", stop, meters: ARRIVE_METERS });
+    Alert.alert(problem ? "Chưa bật được" : "Đã bật", problem || `Sẽ báo khi còn ~${ARRIVE_METERS} m tới ${stop.name}.`);
+  };
+
+  return (
+    <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      <View style={styles.card}>
+        <PlacePicker label="Đi từ" value={from} onChange={(v) => { setFrom(v); setResult(null); }} allowHere ready={ready} />
+        <Pressable onPress={swap} style={styles.swap} accessibilityLabel="Đổi chiều">
+          <Text style={styles.swapText}>⇅ Đổi chiều</Text>
+        </Pressable>
+        <PlacePicker label="Đến" value={to} onChange={(v) => { setTo(v); setResult(null); }} allowHere={false} ready={ready} />
+        <Pressable style={styles.primary} onPress={search} disabled={loading}>
+          <Text style={styles.primaryText}>{loading ? "Đang tìm…" : "Tìm đường"}</Text>
+        </Pressable>
+        {error ? <Text style={styles.error}>{error}</Text> : null}
+      </View>
+
+      {loading ? <ActivityIndicator color={colors.ink} style={{ marginTop: 16 }} /> : null}
+      {result && !result.options?.length ? (
+        <Text style={styles.note}>
+          {result.note || "Không tìm thấy tuyến đi thẳng hoặc đổi một lần."}
+          {result.walkMeters ? ` Đi bộ thẳng khoảng ${formatMeters(result.walkMeters)}.` : ""}
+        </Text>
+      ) : null}
+      {result?.options?.length && result.walkMeters < 1200 ? (
+        <Text style={styles.note}>Hai điểm chỉ cách ~{formatMeters(result.walkMeters)}, đi bộ khoảng {result.walkMinutes} phút.</Text>
+      ) : null}
+      {(result?.options || []).map((option, index) => (
+        <View key={index} style={styles.option}>
+          <View style={styles.optionHead}>
+            <Text style={styles.optionTime}>~{option.minutes} phút</Text>
+            <Text style={styles.muted}>
+              {option.transfers ? "Đổi tuyến 1 lần" : "Đi thẳng"} · đi bộ {formatMeters(option.walkMeters)}
+            </Text>
+          </View>
+          <View style={styles.routeRow}>
+            {option.legs.filter((leg) => leg.type === "bus").map((leg, i) => (
+              <View key={i} style={styles.routeRow}>
+                {i ? <Text style={styles.muted}>›</Text> : null}
+                <View style={styles.badge}>
+                  <Text style={styles.badgeText}>{leg.route}</Text>
+                </View>
+              </View>
+            ))}
+          </View>
+          {option.legs.map((leg, i) =>
+            leg.type === "walk" ? (
+              leg.meters >= 20 ? (
+                <Text key={i} style={styles.walk}>
+                  🚶 Đi bộ {formatMeters(leg.meters)} (~{leg.minutes} phút) tới {leg.to}
+                </Text>
+              ) : null
+            ) : (
+              <View key={i} style={styles.leg}>
+                <Text style={styles.legTitle}>
+                  🚌 Tuyến {leg.route} · {leg.stops} trạm · ~{leg.minutes} phút
+                </Text>
+                <Text style={styles.legLine}>Lên: {leg.from.name}</Text>
+                <Text style={styles.legLine}>Xuống: {leg.to.name}</Text>
+                <Text style={styles.muted} numberOfLines={1}>
+                  Hướng {leg.towards.replace(/^\([AB]\)\s*/, "").replace(/\s*-\s*Tuyến.*$/, "")}
+                </Text>
+                <View style={styles.legButtons}>
+                  <Pressable style={styles.small} onPress={() => onShowArrivals(leg.from, leg.route)}>
+                    <Text style={styles.smallText}>Xe {leg.route} sắp tới</Text>
+                  </Pressable>
+                  <Pressable style={styles.small} onPress={() => alertArrive(leg.to)}>
+                    <Text style={styles.smallText}>🔔 Báo khi sắp xuống</Text>
+                  </Pressable>
+                </View>
+              </View>
+            )
+          )}
+        </View>
+      ))}
+      {result?.options?.length ? (
+        <Text style={styles.hint}>Thời gian là ước tính (xe ~15 km/h, chờ xe ~5 phút, đổi tuyến ~8 phút).</Text>
+      ) : null}
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  scroll: { padding: 12, paddingBottom: 24, gap: 10 },
+  card: { backgroundColor: colors.card, borderRadius: 16, borderWidth: 1, borderColor: colors.line, padding: 12, gap: 8 },
+  picker: { gap: 4 },
+  pickerLabel: { fontSize: 12, fontWeight: "700", color: colors.muted },
+  value: { borderWidth: 1, borderColor: colors.line, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 11 },
+  valueText: { fontSize: 15, fontWeight: "700", color: colors.ink },
+  input: { backgroundColor: colors.card, borderWidth: 1, borderColor: colors.ink, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15 },
+  result: { paddingVertical: 9, paddingHorizontal: 4, borderBottomWidth: 1, borderColor: colors.line },
+  resultName: { fontSize: 14, fontWeight: "700", color: colors.ink },
+  swap: { alignSelf: "flex-end", paddingHorizontal: 10, paddingVertical: 4 },
+  swapText: { fontSize: 13, fontWeight: "700", color: "#1d4ed8" },
+  primary: { backgroundColor: colors.ink, paddingVertical: 12, borderRadius: 12, alignItems: "center", marginTop: 4 },
+  primaryText: { color: "#fff", fontWeight: "700", fontSize: 15 },
+  error: { color: colors.red, fontSize: 13 },
+  note: { color: colors.muted, fontSize: 14, paddingHorizontal: 4 },
+  option: { backgroundColor: colors.card, borderRadius: 16, borderWidth: 1, borderColor: colors.line, padding: 12, gap: 6 },
+  optionHead: { flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", gap: 8 },
+  optionTime: { fontSize: 18, fontWeight: "800", color: colors.ink },
+  routeRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  badge: { minWidth: 44, paddingHorizontal: 6, height: 30, borderRadius: 8, backgroundColor: colors.yellow, alignItems: "center", justifyContent: "center" },
+  badgeText: { fontSize: 14, fontWeight: "800", color: colors.ink },
+  walk: { fontSize: 13, color: colors.muted },
+  leg: { borderLeftWidth: 3, borderColor: colors.yellow, paddingLeft: 10, gap: 2 },
+  legTitle: { fontSize: 14, fontWeight: "800", color: colors.ink },
+  legLine: { fontSize: 13, color: colors.ink },
+  legButtons: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 4 },
+  small: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.paper },
+  smallText: { fontSize: 12, fontWeight: "700", color: colors.ink },
+  muted: { fontSize: 12, color: colors.muted },
+  hint: { fontSize: 11, color: colors.muted, paddingHorizontal: 4 },
+});

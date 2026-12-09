@@ -42,18 +42,22 @@
       <nav class="menu" aria-label="Chức năng">
         <button type="button" data-view="arrivals" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-clock" /></svg><span>Xe sắp tới</span></button>
         <button type="button" data-view="map"><svg class="icon" aria-hidden="true"><use href="#i-map" /></svg><span>Bản đồ</span></button>
+        <button type="button" data-view="plan"><svg class="icon" aria-hidden="true"><use href="#i-arrow" /></svg><span>Tìm đường</span></button>
         <button type="button" data-view="search"><svg class="icon" aria-hidden="true"><use href="#i-search" /></svg><span>Tìm điểm</span></button>
         <button type="button" data-view="favorites" id="favorites-nav"><svg class="icon" aria-hidden="true"><use href="#i-star" /></svg><span>Yêu thích</span></button>
         <button type="button" data-view="route"><svg class="icon" aria-hidden="true"><use href="#i-route" /></svg><span>Lộ trình</span></button>
       </nav>
 
       <section class="panel watch view" id="watch" data-view="arrivals">
+        <div id="commutes" class="commutes" hidden></div>
+        <p id="near-note" class="near-note" hidden></p>
         <div class="watch-head">
           <div>
             <p class="kicker" id="stop-street"></p>
             <h2 id="stop-name">Điểm dừng</h2>
             <p class="meta" id="stop-meta"></p>
             <p class="meta" id="places"></p>
+            <p class="walk-line" id="walk-line" hidden></p>
           </div>
           <div class="watch-actions">
             <button id="favorite" type="button" aria-label="Lưu điểm" title="Lưu điểm"><svg class="icon" aria-hidden="true"><use href="#i-star" /></svg></button>
@@ -86,6 +90,24 @@
         <div id="map"></div>
       </section>
 
+      <section class="panel plan-panel view" data-view="plan" hidden>
+        <form id="plan-form" class="plan-form">
+          <label class="field">
+            <span>Đi từ</span>
+            <input id="plan-from" type="search" placeholder="Vị trí của tôi" autocomplete="off" />
+          </label>
+          <button id="plan-swap" type="button" class="plan-swap" aria-label="Đổi chiều" title="Đổi chiều">⇅</button>
+          <label class="field">
+            <span>Đến</span>
+            <input id="plan-to" type="search" placeholder="Tên điểm dừng, vd: Cầu Giấy" autocomplete="off" />
+          </label>
+          <ul id="plan-suggest" class="stop-list plan-suggest" hidden></ul>
+          <button id="plan-go" type="submit"><span>Tìm đường</span><svg class="icon" aria-hidden="true"><use href="#i-arrow" /></svg></button>
+        </form>
+        <p id="plan-status" class="status"></p>
+        <div id="plan-results" class="plan-results"></div>
+      </section>
+
       <section class="panel search-panel view" data-view="search" hidden>
         <label class="field">
           <span>Tìm điểm dừng</span>
@@ -107,6 +129,16 @@
         <p id="favorites-empty" class="empty">Chưa có điểm yêu thích. Mở một điểm rồi bấm Lưu điểm.</p>
         <p id="favorites-sync" class="meta sync-note" hidden></p>
         <ul id="favorite-list" class="favorite-list"></ul>
+        <div class="favorites-head fav-routes-head">
+          <h2>Tuyến yêu thích</h2>
+          <p>Bấm để xem trên bản đồ</p>
+        </div>
+        <form id="fav-route-form" class="fav-route-form">
+          <input id="fav-route-input" placeholder="Mã tuyến, vd: 32" autocomplete="off" maxlength="10" aria-label="Mã tuyến" />
+          <button type="submit">Thêm</button>
+        </form>
+        <p id="fav-routes-empty" class="empty">Chưa có tuyến yêu thích. Bấm ☆ trên thẻ tuyến ở màn Xe sắp tới, hoặc nhập mã tuyến.</p>
+        <ul id="fav-route-list" class="fav-route-list"></ul>
       </section>
 
       <section class="panel path-panel view" data-view="route" hidden>

@@ -322,6 +322,19 @@ const {
   pooled,
 } = live;
 
+// Tìm đường A → B (đi thẳng hoặc đổi tuyến một lần) và điểm dừng quanh một vị trí.
+const planner = require("./lib/planner.js")({
+  catalogNow: () => catalogNow(),
+  timbusFleet,
+  metersBetween,
+  pooled,
+});
+
+// Tọa độ trong vùng Hà Nội mở rộng (chặn số lạ).
+function hanoiPoint(lat, lng) {
+  return Number.isFinite(lat) && Number.isFinite(lng) && lat > 20.3 && lat < 21.6 && lng > 105.2 && lng < 106.3;
+}
+
 function stationRow(row, lat, lng) {
   const routes = Array.isArray(row.arrRouteNo) ? row.arrRouteNo.map(String) : [];
   const place = {
@@ -1019,6 +1032,31 @@ async function handleApi(req, res, reqUrl) {
       const { stationId, lat, lng } = stop;
       const data = await mapBuses(stationId, lat, lng, mapFleet(reqUrl.searchParams.get("fleet")));
       sendJson(res, 200, data);
+      return;
+    }
+
+    if (reqUrl.pathname === "/api/near") {
+      const { lat, lng } = readPoint(reqUrl);
+      if (!hanoiPoint(lat, lng)) {
+        sendJson(res, 400, { error: "Vị trí ngoài Hà Nội." });
+        return;
+      }
+      sendJson(res, 200, { stops: await planner.near(lat, lng) });
+      return;
+    }
+
+    if (reqUrl.pathname === "/api/plan") {
+      const num = (name) => {
+        const raw = reqUrl.searchParams.get(name);
+        return raw == null || raw.trim() === "" ? NaN : Number(raw);
+      };
+      const from = { lat: num("fromLat"), lng: num("fromLng") };
+      const to = { lat: num("toLat"), lng: num("toLng") };
+      if (!hanoiPoint(from.lat, from.lng) || !hanoiPoint(to.lat, to.lng)) {
+        sendJson(res, 400, { error: "Điểm đi hoặc điểm đến không hợp lệ." });
+        return;
+      }
+      sendJson(res, 200, await planner.plan(from, to));
       return;
     }
 

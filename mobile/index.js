@@ -1,5 +1,7 @@
 import { registerRootComponent } from 'expo';
 
+// Nạp trước: đăng ký tác vụ nền của cảnh báo chuyến xe.
+import './src/alerts';
 import App from './App';
 
 // registerRootComponent calls AppRegistry.registerComponent('main', () => App);

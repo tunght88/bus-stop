@@ -13,6 +13,10 @@ const favoriteBtn = document.querySelector("#favorite");
 const favoritesNav = document.querySelector("#favorites-nav");
 const favoriteList = document.querySelector("#favorite-list");
 const favoritesEmpty = document.querySelector("#favorites-empty");
+const favRouteForm = document.querySelector("#fav-route-form");
+const favRouteInput = document.querySelector("#fav-route-input");
+const favRouteList = document.querySelector("#fav-route-list");
+const favRoutesEmpty = document.querySelector("#fav-routes-empty");
 const viewButtons = document.querySelectorAll(".menu button");
 const viewPanels = document.querySelectorAll(".view");
 const mapTitle = document.querySelector("#map-title");
@@ -43,6 +47,7 @@ function iconSvg(name) {
 
 const REFRESH_MS = 20000;
 const FAVORITES_KEY = "bus-favorites";
+const FAV_ROUTES_KEY = "bus-fav-routes";
 const MAP_INTERVAL_KEY = "bus-map-interval";
 const MAP_INTERVALS = [1000, 3000, 5000, 10000, 15000];
 
@@ -56,6 +61,7 @@ const state = {
   vinbusAnchor: "",
   vinbusDirection: 0,
   favorites: loadFavorites(),
+  favRoutes: loadFavRoutes(),
   view: "arrivals",
   map: null,
   mapMarkers: null,
@@ -276,6 +282,7 @@ function parseStops(payload) {
 
 async function searchStops(keyword) {
   const data = await getJson(`/api/stops?q=${encodeURIComponent(keyword)}`);
+  if (queryInput.value.trim() !== keyword) return; // ô tìm đã đổi trong lúc chờ
   renderStops(parseStops(data));
 }
 
@@ -392,9 +399,38 @@ function renderGroupedBuses(target, buses, append = false) {
     const go = document.createElement("span");
     go.className = "fleet-map";
     go.append(iconSvg("map"));
-    head.append(badge, summary, go);
     // Bấm phần đầu nhóm (tuyến) thì mở bản đồ của tuyến đó.
     const fleet = first.fleet || "—";
+    const tools = document.createElement("div");
+    tools.className = "fleet-tools";
+    if (routeCode(fleet)) {
+      const star = document.createElement("button");
+      star.type = "button";
+      star.className = "fleet-star";
+      star.dataset.fleet = routeCode(fleet);
+      star.append(iconSvg("star"));
+      renderFleetStar(star);
+      star.addEventListener("click", (event) => {
+        event.stopPropagation();
+        toggleFavRoute(fleet);
+      });
+      star.addEventListener("keydown", (event) => event.stopPropagation());
+      tools.append(star);
+      const commute = document.createElement("button");
+      commute.type = "button";
+      commute.className = "fleet-star fleet-commute";
+      commute.dataset.fleet = routeCode(fleet);
+      commute.append(iconSvg("clock"));
+      renderCommuteButton(commute);
+      commute.addEventListener("click", (event) => {
+        event.stopPropagation();
+        toggleCommute(state.stop, fleet);
+      });
+      commute.addEventListener("keydown", (event) => event.stopPropagation());
+      tools.append(commute);
+    }
+    tools.append(go);
+    head.append(badge, summary, tools);
     head.className = "focusable";
     head.tabIndex = 0;
     head.setAttribute("role", "button");
@@ -426,8 +462,15 @@ function renderGroupedBuses(target, buses, append = false) {
       });
       const plate = document.createElement("strong");
       plate.textContent = formatPlate(bus.plate);
+      const catchNow = catchState(bus.seconds, stopWalkMeters());
+      if (catchNow) {
+        const tag = document.createElement("em");
+        tag.className = `catch ${catchNow}`;
+        tag.textContent = CATCH_TEXT[catchNow];
+        plate.append(" ", tag);
+      }
       const eta = document.createElement("span");
-      eta.textContent = `${formatEta(bus.seconds, bus.meters)} · ${formatDistance(bus.meters)}`;
+      eta.textContent = `${formatEta(bus.seconds, bus.meters)} · ${formatDistance(bus.meters)} · ${arriveAt(bus.seconds)}`;
       item.append(plate, eta);
       list.append(item);
     }
@@ -555,6 +598,125 @@ function loadFavorites() {
     return rows.filter((stop) => stop && stop.name);
   } catch {
     return [];
+  }
+}
+
+// Điểm xem/tìm gần đây (mới nhất trước), hiện ở màn Tìm điểm khi ô tìm còn trống.
+const RECENT_KEY = "bus-recent";
+const RECENT_MAX = 10;
+
+function loadRecent() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]");
+    return Array.isArray(rows) ? rows.filter((stop) => stop && stop.name).slice(0, RECENT_MAX) : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberRecent(stop) {
+  const entry = {
+    id: stop.id || "",
+    name: stop.name,
+    street: stop.street || "",
+    routes: stop.routes || [],
+    lat: stop.lat,
+    lng: stop.lng,
+  };
+  const key = stopKey(entry);
+  const next = [entry, ...loadRecent().filter((item) => stopKey(item) !== key)].slice(0, RECENT_MAX);
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+  } catch {}
+}
+
+function renderRecent() {
+  const recent = loadRecent();
+  stopList.innerHTML = "";
+  stopList.hidden = !recent.length;
+  if (!recent.length) return;
+  renderStops(recent);
+  const head = document.createElement("li");
+  head.className = "stop-list-head";
+  const label = document.createElement("span");
+  label.textContent = "Gần đây";
+  const clear = document.createElement("button");
+  clear.type = "button";
+  clear.className = "link";
+  clear.textContent = "Xóa";
+  clear.addEventListener("click", () => {
+    localStorage.removeItem(RECENT_KEY);
+    renderRecent();
+  });
+  head.append(label, clear);
+  stopList.prepend(head);
+}
+
+// Tuyến yêu thích: danh sách mã tuyến (chữ hoa), lưu trong máy (FAV_ROUTES_KEY ở đầu file).
+
+function routeCode(value) {
+  const code = String(value || "").trim().toUpperCase();
+  return /^[A-Z0-9]{1,10}$/.test(code) ? code : "";
+}
+
+function loadFavRoutes() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(FAV_ROUTES_KEY) || "[]");
+    return Array.isArray(rows) ? [...new Set(rows.map(routeCode).filter(Boolean))] : [];
+  } catch {
+    return [];
+  }
+}
+
+function isFavRoute(code) {
+  return state.favRoutes.includes(routeCode(code));
+}
+
+function toggleFavRoute(code) {
+  const key = routeCode(code);
+  if (!key) return;
+  state.favRoutes = isFavRoute(key)
+    ? state.favRoutes.filter((item) => item !== key)
+    : [...state.favRoutes, key];
+  try {
+    localStorage.setItem(FAV_ROUTES_KEY, JSON.stringify(state.favRoutes));
+  } catch {}
+  renderFavorites();
+  for (const button of document.querySelectorAll(".fleet-star")) {
+    renderFleetStar(button);
+  }
+}
+
+function renderFleetStar(button) {
+  const on = isFavRoute(button.dataset.fleet);
+  button.classList.toggle("on", on);
+  button.setAttribute("aria-pressed", on ? "true" : "false");
+  const label = `${on ? "Bỏ" : "Lưu"} tuyến ${button.dataset.fleet} ${on ? "khỏi" : "vào"} yêu thích`;
+  button.setAttribute("aria-label", label);
+  button.title = label;
+}
+
+function renderFavRoutes() {
+  favRouteList.innerHTML = "";
+  favRoutesEmpty.hidden = state.favRoutes.length > 0;
+  for (const code of state.favRoutes) {
+    const item = document.createElement("li");
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = `route-badge${isVinbusFleet(code) ? " vinbus" : ""}`;
+    open.textContent = code;
+    open.title = `Xem tuyến ${code} trên bản đồ`;
+    open.setAttribute("aria-label", `Xem tuyến ${code} trên bản đồ`);
+    open.addEventListener("click", () => openMapFor(code));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "favorite-remove";
+    remove.append(iconSvg("close"));
+    remove.setAttribute("aria-label", `Bỏ tuyến ${code} khỏi yêu thích`);
+    remove.title = "Bỏ khỏi yêu thích";
+    remove.addEventListener("click", () => toggleFavRoute(code));
+    item.append(open, remove);
+    favRouteList.append(item);
   }
 }
 
@@ -743,6 +905,7 @@ function showView(name) {
     return;
   }
   if (name === "route" && state.vinbus) renderVinbus();
+  if (name === "search" && queryInput.value.trim().length < 2) renderRecent();
   if (name === "map") {
     requestAnimationFrame(() => {
       ensureMap();
@@ -1618,15 +1781,17 @@ document.addEventListener("visibilitychange", () => {
 function renderFavorites() {
   favoriteList.innerHTML = "";
   favoritesEmpty.hidden = state.favorites.length > 0;
+  renderFavRoutes();
   let badge = favoritesNav.querySelector(".count");
   if (!badge) {
     badge = document.createElement("b");
     badge.className = "count";
     favoritesNav.append(badge);
   }
-  badge.textContent = String(state.favorites.length);
-  badge.hidden = !state.favorites.length;
-  favoritesNav.setAttribute("aria-label", `Yêu thích (${state.favorites.length})`);
+  const total = state.favorites.length + state.favRoutes.length;
+  badge.textContent = String(total);
+  badge.hidden = !total;
+  favoritesNav.setAttribute("aria-label", `Yêu thích (${total})`);
   state.favorites.forEach((stop, index) => {
     const item = document.createElement("li");
     item.draggable = true;
@@ -1749,8 +1914,12 @@ function toggleFavorite() {
   renderFavoriteButton();
 }
 
-function selectStop(stop) {
+function selectStop(stop, { remember = true } = {}) {
   const changed = stopKey(state.stop) !== stopKey(stop);
+  if (remember) {
+    rememberRecent(stop);
+    nearNoteEl.hidden = true; // người dùng tự chọn điểm: bỏ ghi chú "điểm gần nhất"
+  }
   state.stop = stop;
   state.routeFilter = "";
   state.buses = [];
@@ -1766,6 +1935,7 @@ function selectStop(stop) {
   renderFavoriteButton();
   renderFavorites();
   renderRoutes();
+  renderWalkLine();
   loadArrivals();
   schedule();
 }
@@ -1818,8 +1988,7 @@ queryInput.addEventListener("input", () => {
   clearTimeout(state.searchTimer);
   const keyword = queryInput.value.trim();
   if (keyword.length < 2) {
-    stopList.hidden = true;
-    stopList.innerHTML = "";
+    renderRecent();
     return;
   }
   state.searchTimer = setTimeout(() => {
@@ -2110,11 +2279,409 @@ document.querySelector(".menu").addEventListener("click", (event) => {
 
 refreshBtn.addEventListener("click", loadArrivals);
 favoriteBtn.addEventListener("click", toggleFavorite);
+favRouteForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const code = routeCode(favRouteInput.value);
+  if (!code) {
+    favRouteInput.focus();
+    return;
+  }
+  if (!isFavRoute(code)) toggleFavRoute(code);
+  favRouteInput.value = "";
+});
 renderFavorites();
 pathForm.addEventListener("submit", (event) => {
   event.preventDefault();
   loadVinbus(vinbusInput.value);
 });
+
+// ---- Vị trí người dùng: điểm gần nhất khi mở trang, thời gian đi bộ, kịp/không kịp ----
+const WALK_M_PER_S = 1.25; // ~75 m/phút
+const NEAREST_METERS = 300;
+const WALK_SHOW_METERS = 2000;
+const walkLineEl = document.querySelector("#walk-line");
+const nearNoteEl = document.querySelector("#near-note");
+state.userPos = null;
+
+function arriveAt(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value)) return "";
+  const at = new Date(Date.now() + value * 1000);
+  return `~${at.getHours()}:${String(at.getMinutes()).padStart(2, "0")}`;
+}
+
+function stopWalkMeters() {
+  const lat = Number(state.stop?.lat);
+  const lng = Number(state.stop?.lng);
+  if (!state.userPos || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  const meters = haversine(state.userPos.lat, state.userPos.lng, lat, lng);
+  return meters <= WALK_SHOW_METERS ? meters : null;
+}
+
+// "ok" kịp, "hurry" phải đi nhanh (dư < 1 phút), "miss" không kịp.
+function catchState(seconds, walkMeters) {
+  const bus = Number(seconds);
+  if (!Number.isFinite(bus) || walkMeters == null) return "";
+  const spare = bus - walkMeters / WALK_M_PER_S;
+  return spare < 0 ? "miss" : spare < 60 ? "hurry" : "ok";
+}
+const CATCH_TEXT = { ok: "Kịp", hurry: "Đi nhanh", miss: "Không kịp" };
+
+function renderWalkLine() {
+  const meters = stopWalkMeters();
+  walkLineEl.hidden = meters == null;
+  if (meters == null) return;
+  const minutes = Math.max(1, Math.round(meters / WALK_M_PER_S / 60));
+  walkLineEl.textContent = `Từ chỗ bạn: đi bộ ~${minutes} phút (${formatDistance(meters)})`;
+}
+
+function showNearNote(meters, previous) {
+  nearNoteEl.replaceChildren();
+  nearNoteEl.hidden = false;
+  const text = document.createElement("span");
+  text.textContent = `Điểm gần bạn nhất · ${formatDistance(meters)}`;
+  nearNoteEl.append(text);
+  if (previous) {
+    const back = document.createElement("button");
+    back.type = "button";
+    back.className = "link-button";
+    back.textContent = `‹ Về ${previous.name}`;
+    back.addEventListener("click", () => selectStop(previous));
+    nearNoteEl.append(back);
+  }
+}
+
+let locating = null;
+function watchLocation() {
+  if (locating || !navigator.geolocation) return locating;
+  locating = new Promise((resolve) => {
+    let first = true;
+    navigator.geolocation.watchPosition(
+      (pos) => {
+        state.userPos = { lat: pos.coords.latitude, lng: pos.coords.longitude, at: Date.now() };
+        renderWalkLine();
+        if (state.view === "arrivals" && state.buses.length) renderBuses();
+        if (first) {
+          first = false;
+          resolve(state.userPos);
+        }
+      },
+      () => resolve(null),
+      { enableHighAccuracy: false, maximumAge: 60000, timeout: 15000 }
+    );
+  });
+  return locating;
+}
+
+async function pickNearestStop() {
+  const pos = await watchLocation();
+  if (!pos) return;
+  try {
+    const data = await getJson(`/api/near?lat=${pos.lat}&lng=${pos.lng}`);
+    const nearest = data.stops?.[0];
+    if (!nearest || nearest.meters > NEAREST_METERS) return;
+    const current = state.stop;
+    if (current?.id && current.id === nearest.id) return;
+    if (current && haversine(Number(current.lat), Number(current.lng), nearest.lat, nearest.lng) < 15) return;
+    const previous = state.stop;
+    selectStop(
+      { id: nearest.id, name: nearest.name, street: "", routes: nearest.routes || [], lat: nearest.lat, lng: nearest.lng },
+      { remember: false }
+    );
+    showNearNote(nearest.meters, previous);
+  } catch {
+    // Không tìm được điểm gần: giữ điểm đang xem.
+  }
+}
+
+// ---- Chuyến quen: điểm + tuyến hay đi, hiện ngay còn mấy phút ----
+const COMMUTES_KEY = "bus-commutes";
+const COMMUTE_MAX = 6;
+const COMMUTE_REFRESH_MS = 30000;
+const commutesEl = document.querySelector("#commutes");
+
+function loadCommutes() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(COMMUTES_KEY) || "[]");
+    return Array.isArray(rows) ? rows.filter((row) => row?.stop?.name && routeCode(row.route)).slice(0, COMMUTE_MAX) : [];
+  } catch {
+    return [];
+  }
+}
+
+const commuteKey = (stop, route) => `${stop.id || `${stop.lat},${stop.lng}`}|${routeCode(route)}`;
+
+function isCommute(stop, route) {
+  if (!stop) return false;
+  const key = commuteKey(stop, route);
+  return loadCommutes().some((row) => commuteKey(row.stop, row.route) === key);
+}
+
+function toggleCommute(stop, route) {
+  const code = routeCode(route);
+  if (!stop || !code) return;
+  const key = commuteKey(stop, code);
+  const list = loadCommutes();
+  const next = list.some((row) => commuteKey(row.stop, row.route) === key)
+    ? list.filter((row) => commuteKey(row.stop, row.route) !== key)
+    : [...list, { stop: { id: stop.id || "", name: stop.name, street: stop.street || "", routes: stop.routes || [], lat: stop.lat, lng: stop.lng }, route: code }].slice(-COMMUTE_MAX);
+  localStorage.setItem(COMMUTES_KEY, JSON.stringify(next));
+  for (const button of document.querySelectorAll(".fleet-commute")) renderCommuteButton(button);
+  refreshCommutes();
+}
+
+function renderCommuteButton(button) {
+  const on = isCommute(state.stop, button.dataset.fleet);
+  button.classList.toggle("on", on);
+  button.setAttribute("aria-pressed", on ? "true" : "false");
+  const label = on ? `Bỏ chuyến quen tuyến ${button.dataset.fleet} ở điểm này` : `Lưu chuyến quen: tuyến ${button.dataset.fleet} ở điểm này`;
+  button.title = label;
+  button.setAttribute("aria-label", label);
+}
+
+let commuteBusy = false;
+async function refreshCommutes() {
+  const list = loadCommutes();
+  if (!list.length) {
+    commutesEl.hidden = true;
+    commutesEl.replaceChildren();
+    return;
+  }
+  if (commuteBusy) return;
+  commuteBusy = true;
+  try {
+    const byStop = new Map();
+    for (const row of list) {
+      const key = row.stop.id || `${row.stop.lat},${row.stop.lng}`;
+      if (!byStop.has(key)) byStop.set(key, { stop: row.stop, routes: new Set() });
+      byStop.get(key).routes.add(row.route);
+    }
+    const times = new Map();
+    await Promise.all(
+      [...byStop.values()].map(async ({ stop, routes }) => {
+        const params = stopParams(stop);
+        params.set("routes", [...routes].join(","));
+        try {
+          const data = await getJson(`/api/arrivals?${params.toString()}`);
+          const buses = parseBuses(data);
+          for (const route of routes) {
+            times.set(commuteKey(stop, route), buses.filter((bus) => bus.fleet.toUpperCase() === route));
+          }
+        } catch {
+          for (const route of routes) times.set(commuteKey(stop, route), null);
+        }
+      })
+    );
+    renderCommutes(list, times);
+  } finally {
+    commuteBusy = false;
+  }
+}
+
+function renderCommutes(list, times) {
+  commutesEl.replaceChildren();
+  commutesEl.hidden = false;
+  const title = document.createElement("p");
+  title.className = "commutes-title";
+  title.textContent = "Chuyến quen";
+  commutesEl.append(title);
+  for (const row of list) {
+    const buses = times.get(commuteKey(row.stop, row.route));
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "commute";
+    const badge = document.createElement("span");
+    badge.className = `route-badge${isVinbusFleet(row.route) ? " vinbus" : ""}`;
+    badge.textContent = row.route;
+    const info = document.createElement("span");
+    info.className = "commute-info";
+    const name = document.createElement("strong");
+    name.textContent = row.stop.name;
+    const sub = document.createElement("small");
+    const eta = document.createElement("b");
+    eta.className = "commute-eta";
+    if (buses === null) eta.textContent = "Lỗi mạng";
+    else if (!buses?.length) eta.textContent = "Chưa có xe";
+    else {
+      eta.textContent = formatEta(buses[0].seconds, buses[0].meters);
+      if (Number(buses[0].seconds) < 180) eta.classList.add("soon");
+      sub.textContent = [arriveAt(buses[0].seconds), buses[1] ? `chuyến sau ${formatEta(buses[1].seconds, buses[1].meters)}` : ""]
+        .filter(Boolean)
+        .join(" · ");
+    }
+    info.append(name, sub);
+    const remove = document.createElement("span");
+    remove.className = "commute-remove";
+    remove.setAttribute("role", "button");
+    remove.title = "Bỏ chuyến quen";
+    remove.setAttribute("aria-label", `Bỏ chuyến quen tuyến ${row.route}`);
+    remove.append(iconSvg("close"));
+    remove.addEventListener("click", (event) => {
+      event.stopPropagation();
+      toggleCommute(row.stop, row.route);
+    });
+    item.append(badge, info, eta, remove);
+    item.addEventListener("click", () => {
+      selectStop(row.stop);
+      state.routeFilter = row.route;
+      renderRoutes();
+      renderBuses();
+    });
+    commutesEl.append(item);
+  }
+}
+
+setInterval(() => {
+  if (!document.hidden && state.view === "arrivals") refreshCommutes();
+}, COMMUTE_REFRESH_MS);
+
+// ---- Tìm đường A → B ----
+const planForm = document.querySelector("#plan-form");
+const planFrom = document.querySelector("#plan-from");
+const planTo = document.querySelector("#plan-to");
+const planSuggest = document.querySelector("#plan-suggest");
+const planStatus = document.querySelector("#plan-status");
+const planResults = document.querySelector("#plan-results");
+const plan = { from: null, to: null, field: null, timer: null };
+
+function planInput(field) {
+  const input = field === "from" ? planFrom : planTo;
+  plan[field] = null; // gõ lại thì bỏ điểm đã chọn
+  plan.field = field;
+  clearTimeout(plan.timer);
+  const keyword = input.value.trim();
+  if (keyword.length < 2) {
+    planSuggest.hidden = true;
+    return;
+  }
+  plan.timer = setTimeout(async () => {
+    try {
+      const data = await getJson(`/api/stops?q=${encodeURIComponent(keyword)}`);
+      if (input.value.trim() !== keyword) return;
+      const stops = parseStops(data).filter((stop) => Number.isFinite(Number(stop.lat))).slice(0, 8);
+      planSuggest.replaceChildren();
+      planSuggest.hidden = !stops.length;
+      for (const stop of stops) {
+        const item = document.createElement("li");
+        const button = document.createElement("button");
+        button.type = "button";
+        const title = document.createElement("strong");
+        title.textContent = stop.name;
+        const detail = document.createElement("small");
+        detail.textContent = [stop.street, stop.routes.join(", ")].filter(Boolean).join(" · ");
+        button.append(title, detail);
+        button.addEventListener("click", () => {
+          plan[field] = stop;
+          input.value = stop.name;
+          planSuggest.hidden = true;
+        });
+        item.append(button);
+        planSuggest.append(item);
+      }
+    } catch {
+      planSuggest.hidden = true;
+    }
+  }, 250);
+}
+
+planFrom.addEventListener("input", () => planInput("from"));
+planTo.addEventListener("input", () => planInput("to"));
+document.querySelector("#plan-swap").addEventListener("click", () => {
+  [plan.from, plan.to] = [plan.to, plan.from];
+  [planFrom.value, planTo.value] = [planTo.value, planFrom.value];
+});
+
+function cleanTowards(name) {
+  return String(name || "").replace(/^\([AB]\)\s*/, "").replace(/\s*-\s*Tuyến.*$/, "");
+}
+
+planForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  planSuggest.hidden = true;
+  planResults.replaceChildren();
+  planStatus.classList.remove("error");
+  let from = plan.from;
+  if (!from && !planFrom.value.trim()) {
+    planStatus.textContent = "Đang lấy vị trí của bạn…";
+    from = await watchLocation();
+    if (!from) {
+      planStatus.textContent = "Không lấy được vị trí. Nhập điểm đi.";
+      planStatus.classList.add("error");
+      return;
+    }
+  }
+  if (!from || !plan.to) {
+    planStatus.textContent = !from ? "Chọn điểm đi trong danh sách gợi ý." : "Chọn điểm đến trong danh sách gợi ý.";
+    planStatus.classList.add("error");
+    return;
+  }
+  planStatus.textContent = "Đang tìm đường…";
+  try {
+    const data = await getJson(
+      `/api/plan?fromLat=${from.lat}&fromLng=${from.lng}&toLat=${plan.to.lat}&toLng=${plan.to.lng}`
+    );
+    renderPlan(data);
+  } catch (error) {
+    planStatus.textContent = error.message;
+    planStatus.classList.add("error");
+  }
+});
+
+function renderPlan(data) {
+  const options = data.options || [];
+  const near = data.walkMeters && data.walkMeters < 1200 ? ` Hai điểm chỉ cách ~${formatDistance(data.walkMeters)}, đi bộ khoảng ${data.walkMinutes} phút.` : "";
+  planStatus.textContent = options.length
+    ? `${options.length} cách đi.${near} Thời gian là ước tính.`
+    : `${data.note || "Không tìm thấy tuyến đi thẳng hoặc đổi một lần."}${near}`;
+  for (const option of options) {
+    const card = document.createElement("section");
+    card.className = "plan-option";
+    const head = document.createElement("header");
+    const time = document.createElement("strong");
+    time.textContent = `~${option.minutes} phút`;
+    const meta = document.createElement("span");
+    meta.textContent = `${option.transfers ? "Đổi tuyến 1 lần" : "Đi thẳng"} · đi bộ ${formatDistance(option.walkMeters)}`;
+    const badges = document.createElement("span");
+    badges.className = "plan-badges";
+    for (const leg of option.legs.filter((l) => l.type === "bus")) {
+      const badge = document.createElement("span");
+      badge.className = `route-badge${isVinbusFleet(leg.route) ? " vinbus" : ""}`;
+      badge.textContent = leg.route;
+      badges.append(badge);
+    }
+    head.append(badges, time, meta);
+    card.append(head);
+    const steps = document.createElement("ol");
+    for (const leg of option.legs) {
+      if (leg.type === "walk" && leg.meters < 20) continue;
+      const step = document.createElement("li");
+      if (leg.type === "walk") {
+        step.className = "walk";
+        step.textContent = `Đi bộ ${formatDistance(leg.meters)} (~${leg.minutes} phút) tới ${leg.to}`;
+      } else {
+        step.className = "plan-ride";
+        const title = document.createElement("strong");
+        title.textContent = `Tuyến ${leg.route} · ${leg.stops} trạm · ~${leg.minutes} phút`;
+        const lines = document.createElement("small");
+        lines.textContent = `Lên: ${leg.from.name} → Xuống: ${leg.to.name} · hướng ${cleanTowards(leg.towards)}`;
+        const go = document.createElement("button");
+        go.type = "button";
+        go.className = "chip";
+        go.textContent = `Xe ${leg.route} sắp tới`;
+        go.addEventListener("click", () => {
+          selectStop({ id: leg.from.id, name: leg.from.name, street: "", routes: [leg.route], lat: leg.from.lat, lng: leg.from.lng });
+          state.routeFilter = leg.route;
+          renderRoutes();
+          renderBuses();
+        });
+        step.append(title, lines, go);
+      }
+      steps.append(step);
+    }
+    card.append(steps);
+    planResults.append(card);
+  }
+}
 
 async function boot() {
   const fallback = {
@@ -2126,11 +2693,15 @@ async function boot() {
   try {
     const data = await getStatic(`/api/stops?q=${encodeURIComponent("Vincom Tower")}`);
     const match = parseStops(data).find((stop) => stop.id === "36");
-    selectStop(match || fallback);
+    selectStop(match || fallback, { remember: false });
   } catch {
-    selectStop(fallback);
+    selectStop(fallback, { remember: false });
   }
+  // Đang đứng gần một điểm dừng: chuyển sang điểm đó (có nút quay lại điểm cũ).
+  pickNearestStop();
 }
+
+refreshCommutes();
 
 boot();
 initAccount();
