@@ -323,11 +323,27 @@ const {
 } = live;
 
 // Tìm đường A → B (đi thẳng hoặc đổi tuyến một lần) và điểm dừng quanh một vị trí.
+const PLAN_ARRIVALS_TTL = 20 * 1000;
+const planArrivals = new Map(); // id trạm timbus → { at, rows: Promise }
+function plannerArrivalsAt(stationId) {
+  const now = Date.now();
+  const cached = planArrivals.get(stationId);
+  if (cached && now - cached.at < PLAN_ARRIVALS_TTL) return cached.rows;
+  if (planArrivals.size > 2000) planArrivals.clear();
+  const rows = live.timbusArrivals(stationId).catch(() => {
+    planArrivals.delete(stationId);
+    return [];
+  });
+  planArrivals.set(stationId, { at: now, rows });
+  return rows;
+}
+
 const planner = require("./lib/planner.js")({
   catalogNow: () => catalogNow(),
   timbusFleet,
   metersBetween,
   pooled,
+  arrivalsAt: plannerArrivalsAt,
 });
 
 // Tọa độ trong vùng Hà Nội mở rộng (chặn số lạ).

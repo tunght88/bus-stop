@@ -2,12 +2,26 @@
 import { useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { searchStops } from "./data";
-import { formatMeters } from "./format";
+import { formatMeters, formatPlate } from "./format";
 import { serverJson } from "./net";
 import { addAlert, ARRIVE_METERS } from "./alerts";
 import { colors } from "./theme";
 
 const HERE = { here: true, name: "Vị trí của tôi" };
+
+function hhmm(ms) {
+  const at = new Date(ms);
+  return `${at.getHours()}:${String(at.getMinutes()).padStart(2, "0")}`;
+}
+
+function waitText(leg, at) {
+  const wait = leg.wait;
+  if (!wait) return "";
+  if (!wait.live) return `Chưa thấy xe đang tới · tính chờ ~${wait.minutes} phút`;
+  const bus = wait.plate ? formatPlate(wait.plate) : leg.route;
+  const minutes = wait.minutes < 1 ? "dưới 1" : `~${wait.minutes}`;
+  return `Xe ${bus} tới trạm ~${hhmm((at || Date.now()) + wait.busIn * 1000)} · chờ ${minutes} phút`;
+}
 
 function PlacePicker({ label, value, onChange, allowHere, ready }) {
   const [query, setQuery] = useState("");
@@ -139,7 +153,9 @@ export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals
       {(result?.options || []).map((option, index) => (
         <View key={index} style={styles.option}>
           <View style={styles.optionHead}>
-            <Text style={styles.optionTime}>~{option.minutes} phút</Text>
+            <Text style={styles.optionTime}>
+              ~{option.minutes} phút{option.arriveAt ? ` · tới ${hhmm(option.arriveAt)}` : ""}
+            </Text>
             <Text style={styles.muted}>
               {option.transfers ? "Đổi tuyến 1 lần" : "Đi thẳng"} · đi bộ {formatMeters(option.walkMeters)}
             </Text>
@@ -171,6 +187,9 @@ export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals
                 <Text style={styles.muted} numberOfLines={1}>
                   Hướng {leg.towards.replace(/^\([AB]\)\s*/, "").replace(/\s*-\s*Tuyến.*$/, "")}
                 </Text>
+                {leg.wait ? (
+                  <Text style={leg.wait.live ? styles.waitLive : styles.muted}>{waitText(leg, result.at)}</Text>
+                ) : null}
                 <View style={styles.legButtons}>
                   <Pressable style={styles.small} onPress={() => onShowArrivals(leg.from, leg.route)}>
                     <Text style={styles.smallText}>Xe {leg.route} sắp tới</Text>
@@ -185,7 +204,11 @@ export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals
         </View>
       ))}
       {result?.options?.length ? (
-        <Text style={styles.hint}>Thời gian là ước tính (xe ~15 km/h, chờ xe ~5 phút, đổi tuyến ~8 phút).</Text>
+        <Text style={styles.hint}>
+          {result.live
+            ? "Xuất phát ngay: đã cộng thời gian chờ theo xe thật đang chạy. Chặng chưa thấy xe thì ước tính (chờ ~5 phút, đổi tuyến ~8 phút)."
+            : "Thời gian là ước tính (xe ~15 km/h, chờ xe ~5 phút, đổi tuyến ~8 phút)."}
+        </Text>
       ) : null}
     </ScrollView>
   );
@@ -195,6 +218,7 @@ const styles = StyleSheet.create({
   scroll: { padding: 12, paddingBottom: 24, gap: 10 },
   card: { backgroundColor: colors.card, borderRadius: 16, borderWidth: 1, borderColor: colors.line, padding: 12, gap: 8 },
   picker: { gap: 4 },
+  waitLive: { fontSize: 13, fontWeight: "600", color: colors.green },
   pickerLabel: { fontSize: 12, fontWeight: "700", color: colors.muted },
   value: { borderWidth: 1, borderColor: colors.line, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 11 },
   valueText: { fontSize: 15, fontWeight: "700", color: colors.ink },

@@ -2627,18 +2627,28 @@ planForm.addEventListener("submit", async (event) => {
   }
 });
 
+function planClock(ms) {
+  const at = new Date(ms);
+  return `${at.getHours()}:${String(at.getMinutes()).padStart(2, "0")}`;
+}
+
 function renderPlan(data) {
   const options = data.options || [];
   const near = data.walkMeters && data.walkMeters < 1200 ? ` Hai điểm chỉ cách ~${formatDistance(data.walkMeters)}, đi bộ khoảng ${data.walkMinutes} phút.` : "";
+  const basis = data.live
+    ? "Xuất phát ngay: đã cộng thời gian chờ theo xe thật đang chạy."
+    : "Thời gian là ước tính.";
   planStatus.textContent = options.length
-    ? `${options.length} cách đi.${near} Thời gian là ước tính.`
+    ? `${options.length} cách đi.${near} ${basis}`
     : `${data.note || "Không tìm thấy tuyến đi thẳng hoặc đổi một lần."}${near}`;
   for (const option of options) {
     const card = document.createElement("section");
     card.className = "plan-option";
     const head = document.createElement("header");
     const time = document.createElement("strong");
-    time.textContent = `~${option.minutes} phút`;
+    time.textContent = option.arriveAt
+      ? `~${option.minutes} phút · tới ${planClock(option.arriveAt)}`
+      : `~${option.minutes} phút`;
     const meta = document.createElement("span");
     meta.textContent = `${option.transfers ? "Đổi tuyến 1 lần" : "Đi thẳng"} · đi bộ ${formatDistance(option.walkMeters)}`;
     const badges = document.createElement("span");
@@ -2664,6 +2674,14 @@ function renderPlan(data) {
         title.textContent = `Tuyến ${leg.route} · ${leg.stops} trạm · ~${leg.minutes} phút`;
         const lines = document.createElement("small");
         lines.textContent = `Lên: ${leg.from.name} → Xuống: ${leg.to.name} · hướng ${cleanTowards(leg.towards)}`;
+        let wait = null;
+        if (leg.wait) {
+          wait = document.createElement("small");
+          wait.className = `plan-wait${leg.wait.live ? " live" : ""}`;
+          wait.textContent = leg.wait.live
+            ? `Xe ${leg.wait.plate ? formatPlate(leg.wait.plate) : leg.route} tới trạm ~${planClock((data.at || Date.now()) + leg.wait.busIn * 1000)} · chờ ${leg.wait.minutes < 1 ? "dưới 1" : `~${leg.wait.minutes}`} phút`
+            : `Chưa thấy xe đang tới · tính chờ ~${leg.wait.minutes} phút`;
+        }
         const go = document.createElement("button");
         go.type = "button";
         go.className = "chip";
@@ -2674,7 +2692,7 @@ function renderPlan(data) {
           renderRoutes();
           renderBuses();
         });
-        step.append(title, lines, go);
+        step.append(title, lines, ...(wait ? [wait] : []), go);
       }
       steps.append(step);
     }

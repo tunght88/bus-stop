@@ -686,6 +686,11 @@ button {
   color: var(--muted);
 }
 
+.plan-option li.plan-ride small.plan-wait.live {
+  color: var(--green);
+  font-weight: 600;
+}
+
 .favorite-remove:hover {
   color: #9b2c2c;
 }
