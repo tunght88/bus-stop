@@ -26,7 +26,8 @@ function waitText(leg, at) {
   }
   const bus = wait.plate ? formatPlate(wait.plate) : leg.route;
   const minutes = wait.minutes < 1 ? "dưới 1" : `~${wait.minutes}`;
-  return `Xe ${bus} tới trạm ~${hhmm((at || Date.now()) + wait.busIn * 1000)} · chờ ${minutes} phút`;
+  const missed = wait.missedIn != null ? ` (xe trước tới ~${hhmm((at || Date.now()) + wait.missedIn * 1000)}, không kịp)` : "";
+  return `Xe ${bus} tới trạm ~${hhmm((at || Date.now()) + wait.busIn * 1000)} · chờ ${minutes} phút${missed}`;
 }
 
 function PlacePicker({ label, value, onChange, allowHere, ready }) {
