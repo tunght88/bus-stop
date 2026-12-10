@@ -221,6 +221,14 @@ function groupStop(group) {
   };
 }
 
+// Một điểm timbus theo mã (cho link /stop/36); null nếu chưa tải gói hoặc không có.
+export function stopById(id) {
+  if (!index) return null;
+  const key = String(id);
+  const entry = index.searchable.find((item) => item.kind === "timbus" && String(item.stop.id) === key);
+  return entry ? toStop(entry.stop) : null;
+}
+
 // Tìm điểm theo tên (không dấu), trong máy.
 export function searchStops(query, limit = 40) {
   if (!index) return [];

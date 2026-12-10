@@ -2715,7 +2715,120 @@ function renderPlan(data) {
   }
 }
 
+// ---- Link vào thẳng một chức năng (cùng dạng với app, xem mobile/src/links.js) ----
+// /stop/36?route=32 · /stop?lat=…&lng=…&name=… · /map?stop=166&route=32 · /plan?from=36&to=21.03,105.78&toName=…
+// /search?q=… · /favorites
+function linkPlace(value, name) {
+  const text = String(value || "").trim();
+  if (/^\d{1,8}$/.test(text)) return { id: text, name: name || "" };
+  const match = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(text);
+  return match ? { id: "", name: name || "Điểm đã chọn", street: "", routes: [], lat: Number(match[1]), lng: Number(match[2]) } : null;
+}
+
+async function resolveLinkPlace(place) {
+  if (!place?.id) return place;
+  try {
+    const stop = await getJson(`/api/stop?id=${encodeURIComponent(place.id)}`);
+    return { id: stop.id, name: stop.name, street: "", routes: stop.routes || [], lat: stop.lat, lng: stop.lng };
+  } catch {
+    return null;
+  }
+}
+
+function readLink() {
+  const parts = location.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  const params = new URLSearchParams(location.search);
+  const route = routeCode(params.get("route") || "");
+  switch ((parts[0] || "").toLowerCase()) {
+    case "stop":
+      return {
+        screen: "stop",
+        stop: parts[1] ? linkPlace(parts[1], params.get("name")) : linkPlace(`${params.get("lat")},${params.get("lng")}`, params.get("name")),
+        route,
+      };
+    case "map":
+      return { screen: "map", route, stop: linkPlace(params.get("stop"), params.get("name")) };
+    case "plan":
+      return {
+        screen: "plan",
+        from: linkPlace(params.get("from"), params.get("fromName")),
+        to: linkPlace(params.get("to"), params.get("toName")),
+      };
+    case "search":
+      return { screen: "search", q: (params.get("q") || "").slice(0, 80) };
+    case "favorites":
+      return { screen: "favorites" };
+    default:
+      return null;
+  }
+}
+
+async function openLink(link) {
+  if (link.screen === "stop") {
+    const stop = await resolveLinkPlace(link.stop);
+    if (!stop) {
+      statusEl.textContent = "Link không đúng: không tìm thấy điểm dừng này.";
+      return;
+    }
+    selectStop(stop);
+    if (link.route) {
+      state.routeFilter = link.route;
+      renderRoutes();
+      renderBuses();
+    }
+    return;
+  }
+  if (link.screen === "map") {
+    const stop = await resolveLinkPlace(link.stop);
+    if (stop) selectStop(stop);
+    if (link.route) openMapFor(link.route);
+    else showView("map");
+    return;
+  }
+  if (link.screen === "plan") {
+    const [from, to] = await Promise.all([resolveLinkPlace(link.from), resolveLinkPlace(link.to)]);
+    plan.from = from;
+    plan.to = to;
+    planFrom.value = from?.name || "";
+    planTo.value = to?.name || "";
+    showView("plan");
+    if (to) planForm.requestSubmit();
+    return;
+  }
+  if (link.screen === "search") {
+    queryInput.value = link.q;
+    showView("search");
+    queryInput.dispatchEvent(new Event("input"));
+    return;
+  }
+  if (link.screen === "favorites") showView("favorites");
+}
+
+function shareLink(stop, route) {
+  const base = `${location.origin}/stop`;
+  if (stop.id) return `${base}/${encodeURIComponent(stop.id)}${route ? `?route=${encodeURIComponent(route)}` : ""}`;
+  const params = new URLSearchParams({ lat: stop.lat, lng: stop.lng, name: stop.name || "" });
+  if (route) params.set("route", route);
+  return `${base}?${params.toString()}`;
+}
+
+document.querySelector("#share").addEventListener("click", async () => {
+  if (!state.stop) return;
+  const url = shareLink(state.stop, state.routeFilter);
+  const title = `${state.stop.name}${state.routeFilter ? ` · tuyến ${state.routeFilter}` : ""}`;
+  try {
+    if (navigator.share) await navigator.share({ title, url });
+    else {
+      await navigator.clipboard.writeText(url);
+      statusEl.textContent = "Đã chép link điểm này.";
+    }
+  } catch {
+    // Người dùng bỏ chia sẻ.
+  }
+});
+
 async function boot() {
+  const link = readLink();
   const fallback = {
     id: "36",
     name: "Vincom Tower — VinCom Center Bà Triệu",
@@ -2728,6 +2841,11 @@ async function boot() {
     selectStop(match || fallback, { remember: false });
   } catch {
     selectStop(fallback, { remember: false });
+  }
+  // Mở bằng link thì giữ đúng màn của link, không tự nhảy sang điểm gần nhất.
+  if (link) {
+    await openLink(link);
+    return;
   }
   // Đang đứng gần một điểm dừng: chuyển sang điểm đó (có nút quay lại điểm cũ).
   pickNearestStop();

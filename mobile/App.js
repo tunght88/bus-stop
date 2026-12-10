@@ -5,9 +5,11 @@ import {
   AppState,
   BackHandler,
   FlatList,
+  Linking,
   Pressable,
   RefreshControl,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -17,7 +19,8 @@ import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
-import { loadBundle, searchStops, stopsNear } from "./src/data";
+import { loadBundle, searchStops, stopById, stopsNear } from "./src/data";
+import { parseLink, stopLink } from "./src/links";
 import {
   arriveAt,
   CATCH_TEXT,
@@ -31,7 +34,7 @@ import {
 } from "./src/format";
 import { colors } from "./src/theme";
 import MapScreen from "./src/MapScreen";
-import { SERVER } from "./src/net";
+import { SERVER, serverJson } from "./src/net";
 import { installNetLog } from "./src/netlog";
 import NetworkLog from "./src/NetworkLog";
 import places from "./shared/public/places";
@@ -194,6 +197,63 @@ function Main() {
     });
   }, []);
 
+  // ---- Link vào thẳng một chức năng (deep link, xem src/links.js) ----
+  const [planRequest, setPlanRequest] = useState(null); // { from, to, key } điền sẵn màn Tìm đường
+  const [searchRequest, setSearchRequest] = useState({ q: "", key: 0 }); // từ khóa điền sẵn màn Tìm điểm
+
+  // { id } → điểm đầy đủ (gói trong máy, không có thì hỏi server); { lat, lng, name } → điểm tọa độ.
+  const resolvePlace = useCallback(async (target) => {
+    if (!target) return null;
+    if (target.id) {
+      const local = stopById(target.id);
+      if (local) return local;
+      try {
+        const remote = await serverJson(`/api/stop?id=${encodeURIComponent(target.id)}`, 20000);
+        return { id: remote.id, name: remote.name, address: "", lat: remote.lat, lng: remote.lng, routes: remote.routes || [] };
+      } catch {
+        return null;
+      }
+    }
+    return { id: "", name: target.name, address: "", lat: target.lat, lng: target.lng, routes: [] };
+  }, []);
+
+  const openLink = useCallback(
+    async (url) => {
+      const link = parseLink(url);
+      if (!link) return;
+      autoPicked.current = true; // mở bằng link thì không tự chuyển sang điểm gần nhất
+      if (link.screen === "stop") {
+        const target = await resolvePlace(link.stop);
+        if (target) chooseStop(target, link.route);
+        else Alert.alert("Không mở được link", "Không tìm thấy điểm dừng này.");
+      } else if (link.screen === "map") {
+        const target = await resolvePlace(link.stop);
+        if (target) chooseStop(target);
+        openMap(link.route || "");
+      } else if (link.screen === "plan") {
+        const [from, to] = await Promise.all([resolvePlace(link.from), resolvePlace(link.to)]);
+        setPlanRequest({ from, to, key: Date.now() });
+        setTab("plan");
+      } else if (link.screen === "search") {
+        setSearchRequest({ q: link.q, key: Date.now() });
+        setTab("search");
+      } else if (link.screen === "favorites") {
+        setTab("favorites");
+      } else {
+        setTab("arrivals");
+      }
+    },
+    [resolvePlace, chooseStop, openMap, setTab]
+  );
+
+  useEffect(() => {
+    Linking.getInitialURL()
+      .then((url) => url && openLink(url))
+      .catch(() => {});
+    const sub = Linking.addEventListener("url", ({ url }) => openLink(url));
+    return () => sub.remove();
+  }, [openLink]);
+
   const toggleFavRoute = useCallback((value, keep = false) => {
     const code = routeCode(value);
     if (!code) return;
@@ -294,13 +354,27 @@ function Main() {
           />
         )}
         <View style={{ flex: 1, display: tab === "plan" ? "flex" : "none" }}>
-          <PlanScreen ready={ready} userPos={userPos} currentStop={stop} onShowArrivals={(target, route) => chooseStop(target, route)} />
+          <PlanScreen
+            ready={ready}
+            userPos={userPos}
+            currentStop={stop}
+            request={planRequest}
+            onShowArrivals={(target, route) => chooseStop(target, route)}
+          />
         </View>
         {tab === "map" && (
           <MapScreen stop={stop} focus={mapFocus} onFocusDone={() => setMapFocus(null)} onPickStop={chooseStop} />
         )}
         {tab === "search" && (
-          <Search ready={ready} error={bundleError} onPick={chooseStop} recent={recent} onClearRecent={clearRecent} />
+          <Search
+            key={searchRequest.key}
+            initialQuery={searchRequest.q}
+            ready={ready}
+            error={bundleError}
+            onPick={chooseStop}
+            recent={recent}
+            onClearRecent={clearRecent}
+          />
         )}
         {tab === "favorites" && (
           <Favorites
@@ -532,6 +606,13 @@ function Arrivals({
             <Text style={styles.stopName}>{stop.name}</Text>
             <Text style={styles.muted}>{stop.id ? `Mã ${stop.id}` : "Trạm VinBus"}</Text>
           </View>
+          <Pressable
+            onPress={() => Share.share({ message: `${stop.name}${filter ? ` · tuyến ${filter}` : ""}\n${stopLink(stop, filter)}` }).catch(() => {})}
+            style={styles.iconButton}
+            accessibilityLabel="Chia sẻ link điểm này"
+          >
+            <Icon name="share" size={20} color={colors.ink} />
+          </Pressable>
           <Pressable onPress={onFavorite} style={[styles.iconButton, isFavorite && styles.iconButtonOn]} accessibilityLabel={isFavorite ? "Bỏ lưu điểm" : "Lưu điểm"}>
             <Icon name="star" size={22} color={isFavorite ? "#b7791f" : colors.ink} filled={isFavorite} />
           </Pressable>
@@ -678,8 +759,8 @@ function FleetCard({ group, onMap, favRoutes, onToggleRoute, onAlert, walkMeters
 }
 
 // ---- Tìm điểm ----
-function Search({ ready, error, onPick, recent, onClearRecent }) {
-  const [query, setQuery] = useState("");
+function Search({ ready, error, onPick, recent, onClearRecent, initialQuery = "" }) {
+  const [query, setQuery] = useState(initialQuery);
   const [near, setNear] = useState(null);
   const [locating, setLocating] = useState(false);
   const [locError, setLocError] = useState("");

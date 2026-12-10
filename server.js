@@ -1080,6 +1080,23 @@ async function handleApi(req, res, reqUrl) {
       return;
     }
 
+    // Một điểm theo mã timbus (cho link /stop/36).
+    if (reqUrl.pathname === "/api/stop") {
+      const id = String(reqUrl.searchParams.get("id") || "");
+      if (!/^\d{1,8}$/.test(id)) {
+        sendJson(res, 400, { error: "Mã điểm không hợp lệ." });
+        return;
+      }
+      const catalog = await catalogNow();
+      const stop = catalog?.stops.get(id);
+      if (!stop) {
+        sendJson(res, 404, { error: "Không tìm thấy điểm dừng này." });
+        return;
+      }
+      sendJson(res, 200, { id: stop.id, name: stop.name, lat: stop.lat, lng: stop.lng, routes: stop.routes });
+      return;
+    }
+
     if (reqUrl.pathname === "/api/near") {
       const { lat, lng } = readPoint(reqUrl);
       if (!hanoiPoint(lat, lng)) {
@@ -1128,9 +1145,32 @@ async function handleApi(req, res, reqUrl) {
   }
 }
 
+// ---- Link vào thẳng một chức năng (deep link) ----
+// Cùng đường dẫn cho web và app: /stop/36?route=32, /map?route=32, /plan?to=36, /search?q=…, /favorites.
+// Web trả index.html rồi app.js đọc đường dẫn; Android mở app nếu đã cài (App Links, xác minh qua
+// /.well-known/assetlinks.json bằng vân tay khóa ký APK).
+const LINK_PATHS = /^\/(stop(\/[^/]+)?|map|plan|search|favorites|arrivals)\/?$/;
+const ANDROID_PACKAGE = "vn.busstop.hanoi";
+const ANDROID_CERT_SHA256 = (
+  process.env.ANDROID_CERT_SHA256 ||
+  "AF:B8:85:F7:41:B1:05:1E:95:38:90:F8:A0:37:CC:08:F9:00:77:5E:CD:AF:69:07:0D:79:D4:8D:BF:93:E3:11"
+)
+  .split(",")
+  .map((value) => value.trim())
+  .filter(Boolean);
+
 function serveStatic(res, reqUrl) {
+  if (reqUrl.pathname === "/.well-known/assetlinks.json") {
+    sendJson(res, 200, [
+      {
+        relation: ["delegate_permission/common.handle_all_urls"],
+        target: { namespace: "android_app", package_name: ANDROID_PACKAGE, sha256_cert_fingerprints: ANDROID_CERT_SHA256 },
+      },
+    ]);
+    return;
+  }
   let rel = decodeURIComponent(reqUrl.pathname);
-  if (rel === "/") rel = "/index.html";
+  if (rel === "/" || LINK_PATHS.test(rel)) rel = "/index.html";
   const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
   if (!filePath.startsWith(PUBLIC_DIR)) {
     res.writeHead(403);

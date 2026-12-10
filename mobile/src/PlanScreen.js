@@ -1,5 +1,5 @@
 // Tìm đường A → B bằng xe buýt (server tính: đi thẳng hoặc đổi tuyến một lần).
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { searchStops } from "./data";
 import { formatMeters, formatPlate } from "./format";
@@ -94,21 +94,44 @@ function PlacePicker({ label, value, onChange, allowHere, ready }) {
   );
 }
 
-export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals }) {
+export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals, request }) {
   const [from, setFrom] = useState(HERE);
   const [to, setTo] = useState(null);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
+  const pending = useRef(null); // link /plan đang chờ vị trí của tôi
 
   const point = (place) => (place?.here ? userPos : place);
 
-  const search = async () => {
-    const a = point(from);
-    const b = point(to);
+  // Mở bằng link /plan?from=…&to=…: điền sẵn rồi tìm luôn (điểm đi bỏ trống = vị trí của tôi).
+  useEffect(() => {
+    if (!request?.key) return;
+    const nextFrom = request.from || HERE;
+    setFrom(nextFrom);
+    setTo(request.to || null);
+    setResult(null);
+    pending.current = request.to ? { from: nextFrom, to: request.to } : null;
+    if (!request.to) setError("Chọn điểm đến.");
+  }, [request?.key]);
+
+  useEffect(() => {
+    const job = pending.current;
+    if (!job) return;
+    const a = point(job.from);
+    if (!a) return; // chờ có vị trí
+    pending.current = null;
+    run(job.from, job.to);
+  }, [request?.key, userPos]);
+
+  const search = () => run(from, to);
+
+  const run = async (fromPlace, toPlace) => {
+    const a = point(fromPlace);
+    const b = point(toPlace);
     setError("");
     if (!a || !b) {
-      setError(from?.here && !userPos ? "Chưa có vị trí của bạn. Bật vị trí hoặc chọn điểm đi." : "Chọn điểm đi và điểm đến.");
+      setError(fromPlace?.here && !userPos ? "Chưa có vị trí của bạn. Bật vị trí hoặc chọn điểm đi." : "Chọn điểm đi và điểm đến.");
       return;
     }
     setLoading(true);

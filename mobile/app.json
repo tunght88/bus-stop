@@ -2,16 +2,17 @@
   "expo": {
     "name": "Hanoi Bus Race",
     "slug": "bus-ha-noi",
-    "version": "0.3.4",
+    "version": "0.3.5",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
+    "scheme": "hanoibus",
     "ios": {
       "supportsTablet": true
     },
     "android": {
       "package": "vn.busstop.hanoi",
-      "versionCode": 16,
+      "versionCode": 17,
       "adaptiveIcon": {
         "backgroundColor": "#F0B429",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -22,6 +23,21 @@
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION",
         "POST_NOTIFICATIONS"
+      ],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            { "scheme": "https", "host": "bus-stop-idr3.onrender.com", "pathPrefix": "/stop" },
+            { "scheme": "https", "host": "bus-stop-idr3.onrender.com", "pathPrefix": "/map" },
+            { "scheme": "https", "host": "bus-stop-idr3.onrender.com", "pathPrefix": "/plan" },
+            { "scheme": "https", "host": "bus-stop-idr3.onrender.com", "pathPrefix": "/search" },
+            { "scheme": "https", "host": "bus-stop-idr3.onrender.com", "pathPrefix": "/favorites" },
+            { "scheme": "https", "host": "bus-stop-idr3.onrender.com", "pathPrefix": "/arrivals" }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
       ],
       "blockedPermissions": [
         "android.permission.SYSTEM_ALERT_WINDOW",
