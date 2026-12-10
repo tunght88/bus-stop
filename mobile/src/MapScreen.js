@@ -1,7 +1,7 @@
 // Màn Bản đồ: xe đang chạy quanh điểm dừng, đường tuyến, đoạn tắc, điểm dừng lân cận.
 // Giống màn bản đồ của web (public/app.js: renderMap, drawBusMarker, drawTraffic, renderAreaStops).
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppState, BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { AppState, BackHandler, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
 import { Camera, GeoJSONSource, Layer, Map as MapView, Marker } from "@maplibre/maplibre-react-native";
 import places from "../shared/public/places";
 import { live, stopsInBounds } from "./data";
@@ -10,6 +10,10 @@ import { isOpen, onMapMessage, rewatch, setWatches } from "./mapSocket";
 import { clock, formatMeters, formatPlate, formatSeconds, sortRoutes } from "./format";
 import { colors } from "./theme";
 import Icon from "./Icon";
+import { mapLink } from "./links";
+
+// "32,41" → ["32","41"] (từ link hoặc màn Xe sắp tới).
+const fleetList = (value) => String(value || "").toUpperCase().split(",").map((code) => code.trim()).filter(Boolean);
 
 const REFRESH_MS = 4000; // kiểm tra socket; chỉ tự hỏi nguồn khi socket im lặng
 const SOCKET_SILENT_MS = 15000; // server đẩy mỗi ~5 giây
@@ -181,7 +185,7 @@ function mergeParts(ok) {
 export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
   const camera = useRef(null);
   // Các tuyến đang chọn (mã viết hoa); rỗng = tất cả.
-  const [picked, setPicked] = useState(() => (focus?.fleet ? [String(focus.fleet).toUpperCase()] : []));
+  const [picked, setPicked] = useState(() => fleetList(focus?.fleet));
   const fleet = picked.join(",");
   const pickedSet = useMemo(() => new Set(picked), [picked]);
   const shown = useCallback((code) => !pickedSet.size || pickedSet.has(String(code || "").toUpperCase()), [pickedSet]);
@@ -206,7 +210,7 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
   // Màn Xe sắp tới chọn một tuyến/xe khác: đổi bộ lọc và xe cần tìm.
   useEffect(() => {
     if (!focus) return;
-    setPicked(focus.fleet ? [String(focus.fleet).toUpperCase()] : []);
+    setPicked(fleetList(focus.fleet));
     focusPlate.current = plateKey(focus.plate);
     fitted.current = "";
   }, [focus]);
@@ -584,9 +588,23 @@ export default function MapScreen({ stop, focus, onFocusDone, onPickStop }) {
   return (
     <View style={styles.wrap}>
       <View style={styles.top}>
-        <Text style={styles.title} numberOfLines={1}>
-          {stop.name}
-        </Text>
+        <View style={styles.titleRow}>
+          <Text style={[styles.title, { flex: 1 }]} numberOfLines={1}>
+            {stop.name}
+          </Text>
+          <Pressable
+            onPress={() =>
+              Share.share({
+                message: `Xe trên bản đồ · ${stop.name}${picked.length ? ` · tuyến ${picked.join(", ")}` : ""}\n${mapLink(stop, picked)}`,
+              }).catch(() => {})
+            }
+            style={styles.shareButton}
+            hitSlop={6}
+            accessibilityLabel="Chia sẻ link bản đồ này"
+          >
+            <Icon name="share" size={18} color={colors.ink} />
+          </Pressable>
+        </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips}>
           <FleetChip label="Tất cả" active={!picked.length} onPress={() => pickFleet("")} />
           {fleetCounts.map(({ code, count }) => (
@@ -824,6 +842,17 @@ const styles = StyleSheet.create({
   wrap: { flex: 1 },
   top: { paddingHorizontal: 12, paddingBottom: 8, gap: 6 },
   title: { fontSize: 16, fontWeight: "800", color: colors.ink },
+  titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  shareButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: "#fff",
+    alignItems: "center",
+    justifyContent: "center",
+  },
   chips: { flexGrow: 0 },
   chip: {
     paddingHorizontal: 12,

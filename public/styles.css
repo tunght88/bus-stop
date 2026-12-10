@@ -757,6 +757,8 @@ button {
 
 #refresh,
 #favorite,
+#share,
+.map-share,
 .chip {
   border: 1px solid var(--line);
   background: #fff;
@@ -766,15 +768,22 @@ button {
 
 /* Nút chỉ có icon: tròn, đủ lớn để bấm bằng ngón tay. */
 #refresh,
-#favorite {
+#favorite,
+#share,
+.map-share {
   width: 40px;
   height: 40px;
   padding: 0;
   color: var(--ink);
+  display: grid;
+  place-items: center;
+  flex: none;
 }
 
 #refresh .icon,
-#favorite .icon {
+#favorite .icon,
+#share .icon,
+.map-share .icon {
   width: 20px;
   height: 20px;
 }
@@ -1020,6 +1029,11 @@ button {
   justify-content: space-between;
   gap: 12px;
   align-items: center;
+}
+
+.map-head > div:first-child {
+  flex: 1;
+  min-width: 0;
 }
 
 .map-head h2 {
@@ -1457,12 +1471,14 @@ button {
 
   #favorite,
   #refresh,
+  #share,
   .favorite-remove {
     min-height: 44px;
   }
 
   #favorite,
-  #refresh {
+  #refresh,
+  #share {
     width: 44px;
   }
 

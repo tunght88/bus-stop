@@ -64,6 +64,12 @@ function routeCode(value) {
   const code = String(value || "").trim().toUpperCase();
   return /^[A-Z0-9]{1,10}$/.test(code) ? code : "";
 }
+
+// "32,41" hoặc ["32","41"] → ["32","41"] (bỏ trùng, bỏ mã sai).
+function routeList(value) {
+  const items = Array.isArray(value) ? value : String(value || "").split(",");
+  return [...new Set(items.map(routeCode).filter(Boolean))];
+}
 const RECENT_MAX = 10;
 
 const TITLES = {
@@ -185,7 +191,7 @@ function Main() {
 
   const chooseStop = useCallback((next, route = "") => {
     setStop(next);
-    setStopRoute(routeCode(route));
+    setStopRoute(routeList(route).join(","));
     setNearNote(null);
     setMapFocus(null);
     setTab("arrivals");
@@ -224,12 +230,12 @@ function Main() {
       autoPicked.current = true; // mở bằng link thì không tự chuyển sang điểm gần nhất
       if (link.screen === "stop") {
         const target = await resolvePlace(link.stop);
-        if (target) chooseStop(target, link.route);
+        if (target) chooseStop(target, link.routes);
         else Alert.alert("Không mở được link", "Không tìm thấy điểm dừng này.");
       } else if (link.screen === "map") {
         const target = await resolvePlace(link.stop);
         if (target) chooseStop(target);
-        openMap(link.route || "");
+        openMap(link.routes.join(","));
       } else if (link.screen === "plan") {
         const [from, to] = await Promise.all([resolvePlace(link.from), resolvePlace(link.to)]);
         setPlanRequest({ from, to, key: Date.now() });
@@ -463,7 +469,11 @@ function Arrivals({
   const [data, setData] = useState(null);
   const [status, setStatus] = useState("");
   const [loading, setLoading] = useState(false);
-  const [filter, setFilter] = useState(initialFilter || "");
+  // Các tuyến đang lọc (chọn được nhiều tuyến); rỗng = tất cả.
+  const [picked, setPicked] = useState(() => routeList(initialFilter));
+  const single = picked.length === 1 ? picked[0] : ""; // chuyến quen chỉ lưu được một tuyến
+  const togglePicked = (code) =>
+    setPicked((list) => (list.includes(code) ? list.filter((item) => item !== code) : [...list, code]));
   const busy = useRef(false);
   const initialRef = useRef(initialFilter);
   initialRef.current = initialFilter;
@@ -494,7 +504,7 @@ function Arrivals({
 
   useEffect(() => {
     setData(null);
-    setFilter(initialRef.current || "");
+    setPicked(routeList(initialRef.current));
     setStatus("");
     if (!stop) return undefined;
     load();
@@ -513,16 +523,14 @@ function Arrivals({
   }, [stop, load]);
 
   const routes = useMemo(() => sortRoutes(stop?.routes || []), [stop]);
-  const rows = useMemo(
-    () => (data?.dt || []).filter((bus) => !filter || String(bus.Fleet).toUpperCase() === filter),
-    [data, filter]
+  const inPicked = useCallback(
+    (bus) => !picked.length || picked.includes(String(bus.Fleet).toUpperCase()),
+    [picked]
   );
-  const depot = useMemo(
-    () => (data?.depot || []).filter((bus) => !filter || String(bus.Fleet).toUpperCase() === filter),
-    [data, filter]
-  );
+  const rows = useMemo(() => (data?.dt || []).filter(inPicked), [data, inPicked]);
+  const depot = useMemo(() => (data?.depot || []).filter(inPicked), [data, inPicked]);
 
-  const commuteOn = Boolean(filter) && commutes.some((item) => sameStop(item.stop, stop) && item.route === filter);
+  const commuteOn = Boolean(single) && commutes.some((item) => sameStop(item.stop, stop) && item.route === single);
 
   const alertBus = (route) => {
     const set = async (minutes) => {
@@ -607,7 +615,9 @@ function Arrivals({
             <Text style={styles.muted}>{stop.id ? `Mã ${stop.id}` : "Trạm VinBus"}</Text>
           </View>
           <Pressable
-            onPress={() => Share.share({ message: `${stop.name}${filter ? ` · tuyến ${filter}` : ""}\n${stopLink(stop, filter)}` }).catch(() => {})}
+            onPress={() =>
+              Share.share({ message: `${stop.name}${picked.length ? ` · tuyến ${picked.join(", ")}` : ""}\n${stopLink(stop, picked)}` }).catch(() => {})
+            }
             style={styles.iconButton}
             accessibilityLabel="Chia sẻ link điểm này"
           >
@@ -618,9 +628,9 @@ function Arrivals({
           </Pressable>
         </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips}>
-          <Chip label="Tất cả" active={!filter} onPress={() => setFilter("")} />
+          <Chip label="Tất cả" active={!picked.length} onPress={() => setPicked([])} />
           {routes.map((code) => (
-            <Chip key={code} label={code} active={filter === code.toUpperCase()} onPress={() => setFilter(filter === code.toUpperCase() ? "" : code.toUpperCase())} />
+            <Chip key={code} label={code} active={picked.includes(code.toUpperCase())} onPress={() => togglePicked(code.toUpperCase())} />
           ))}
         </ScrollView>
         <Text style={styles.status}>{loading && !data ? "Đang cập nhật…" : status}</Text>
@@ -631,17 +641,19 @@ function Arrivals({
           </View>
         ) : null}
         <View style={styles.cardActions}>
-          {filter ? (
+          {single ? (
             <Pressable
-              onPress={() => onToggleCommute(stop, filter)}
+              onPress={() => onToggleCommute(stop, single)}
               style={[styles.small, commuteOn && styles.smallOn]}
               accessibilityLabel={commuteOn ? "Bỏ chuyến quen" : "Lưu chuyến quen"}
             >
               <Icon name="clock" size={15} color={commuteOn ? "#b7791f" : colors.ink} />
-              <Text style={styles.smallText}>{commuteOn ? `Chuyến quen: ${filter}` : `Lưu chuyến quen: tuyến ${filter}`}</Text>
+              <Text style={styles.smallText}>{commuteOn ? `Chuyến quen: ${single}` : `Lưu chuyến quen: tuyến ${single}`}</Text>
             </Pressable>
           ) : (
-            <Text style={styles.hintSmall}>Chọn một tuyến để lưu "chuyến quen".</Text>
+            <Text style={styles.hintSmall}>
+              {picked.length ? `Đang lọc ${picked.length} tuyến · chọn đúng một tuyến để lưu "chuyến quen".` : 'Chọn tuyến để lọc (chọn được nhiều tuyến).'}
+            </Text>
           )}
           <Pressable onPress={alertArrive} style={styles.small}>
             <Icon name="bell" size={15} color={colors.ink} />
@@ -653,7 +665,7 @@ function Arrivals({
       {!data && loading ? <ActivityIndicator style={{ marginTop: 24 }} color={colors.ink} /> : null}
       {data && !rows.length ? (
         <Text style={styles.note}>
-          {filter ? `Không có xe tuyến ${filter} sắp tới điểm này.` : "Chưa có xe nào sắp tới điểm này."}
+          {picked.length ? `Không có xe tuyến ${picked.join(", ")} sắp tới điểm này.` : "Chưa có xe nào sắp tới điểm này."}
         </Text>
       ) : null}
       {groupByFleet(rows).map((group) => (

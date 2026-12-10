@@ -60,17 +60,18 @@ export function parseLink(url) {
   const params = query(qAt < 0 ? "" : rest.slice(qAt + 1));
   const parts = (qAt < 0 ? rest : rest.slice(0, qAt)).split("/").filter(Boolean).map(decode);
   const [head = "", arg = ""] = parts;
-  const route = routeCode(params.route);
+  // route=32 hoặc route=32,41 (nhiều tuyến).
+  const routes = [...new Set(String(params.route || "").split(",").map(routeCode).filter(Boolean))].slice(0, 20);
   switch (head.toLowerCase()) {
     case "":
     case "arrivals":
       return { screen: "arrivals" };
     case "stop": {
       const target = arg ? place(arg, params.name) : place(`${params.lat},${params.lng}`, params.name);
-      return target ? { screen: "stop", stop: target, route } : { screen: "arrivals" };
+      return target ? { screen: "stop", stop: target, routes } : { screen: "arrivals" };
     }
     case "map":
-      return { screen: "map", route, stop: params.stop ? place(params.stop, params.name) : null };
+      return { screen: "map", routes, stop: params.stop ? place(params.stop, params.name) : null };
     case "plan":
       return {
         screen: "plan",
@@ -88,10 +89,23 @@ export function parseLink(url) {
 
 const enc = encodeURIComponent;
 
+// Mã tuyến chỉ có chữ và số: để nguyên dấu phẩy cho link dễ đọc (route=32,41).
+const routeQuery = (routes) => (Array.isArray(routes) ? routes : String(routes || "").split(",")).filter(Boolean).map(enc).join(",");
+
 // Link chia sẻ (https: mở app nếu đã cài, không thì mở web).
-export function stopLink(stop, route = "") {
-  const tail = route ? `?route=${enc(route)}` : "";
-  if (stop?.id) return `${WEB_BASE}/stop/${enc(stop.id)}${tail}`;
+export function stopLink(stop, routes = []) {
+  const list = routeQuery(routes);
+  if (stop?.id) return `${WEB_BASE}/stop/${enc(stop.id)}${list ? `?route=${list}` : ""}`;
   const coords = `lat=${stop.lat}&lng=${stop.lng}&name=${enc(stop.name || "")}`;
-  return `${WEB_BASE}/stop?${coords}${route ? `&route=${enc(route)}` : ""}`;
+  return `${WEB_BASE}/stop?${coords}${list ? `&route=${list}` : ""}`;
+}
+
+// Bản đồ ở một điểm, chỉ hiện các tuyến đã chọn (rỗng = tất cả).
+export function mapLink(stop, routes = []) {
+  const parts = [];
+  if (stop?.id) parts.push(`stop=${enc(stop.id)}`);
+  else if (Number.isFinite(Number(stop?.lat))) parts.push(`stop=${stop.lat},${stop.lng}`, `name=${enc(stop.name || "")}`);
+  const list = routeQuery(routes);
+  if (list) parts.push(`route=${list}`);
+  return `${WEB_BASE}/map${parts.length ? `?${parts.join("&")}` : ""}`;
 }

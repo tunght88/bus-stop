@@ -55,7 +55,8 @@ const state = {
   stop: null,
   buses: [],
   depot: [],
-  routeFilter: "",
+  routeFilters: [], // các tuyến đang lọc ở màn Xe sắp tới; rỗng = tất cả
+  arrivalsAt: null,
   vinbus: null,
   vinbusCode: "",
   vinbusAnchor: "",
@@ -286,30 +287,42 @@ async function searchStops(keyword) {
   renderStops(parseStops(data));
 }
 
+// Lọc theo nhiều tuyến: rỗng = tất cả.
+function routeList(value) {
+  const items = Array.isArray(value) ? value : String(value || "").split(",");
+  return [...new Set(items.map(routeCode).filter(Boolean))];
+}
+const inRouteFilter = (fleet) => !state.routeFilters.length || state.routeFilters.includes(String(fleet || "").toUpperCase());
+
+function setRouteFilters(list) {
+  state.routeFilters = routeList(list);
+  renderRoutes();
+  renderBuses();
+  if (state.buses.length) setStatus(arrivalsCount());
+}
+
 function renderRoutes() {
   routesEl.innerHTML = "";
   const routes = state.stop?.routes || [];
   if (!routes.length) return;
   const all = document.createElement("button");
   all.type = "button";
-  all.className = `chip${state.routeFilter ? "" : " active"}`;
+  all.className = `chip${state.routeFilters.length ? "" : " active"}`;
   all.textContent = "Tất cả";
-  all.addEventListener("click", () => {
-    state.routeFilter = "";
-    renderRoutes();
-    renderBuses();
-  });
+  all.addEventListener("click", () => setRouteFilters([]));
   routesEl.append(all);
   for (const route of routes) {
+    const code = routeCode(route);
+    const on = state.routeFilters.includes(code);
     const chip = document.createElement("button");
     chip.type = "button";
-    chip.className = `chip${state.routeFilter === route ? " active" : ""}`;
+    chip.className = `chip${on ? " active" : ""}`;
     chip.textContent = route;
-    chip.title = `Xem tuyến ${route} trên bản đồ`;
+    chip.title = on ? `Bỏ lọc tuyến ${route}` : `Lọc thêm tuyến ${route}`;
+    chip.setAttribute("aria-pressed", on ? "true" : "false");
     chip.addEventListener("click", () => {
-      state.routeFilter = route;
-      renderRoutes();
-      renderBuses();
+      setRouteFilters(on ? state.routeFilters.filter((item) => item !== code) : [...state.routeFilters, code]);
+      if (on) return;
       // Mở tab Lộ trình sau đó sẽ tải tuyến này.
       vinbusInput.value = route;
       if (state.vinbusCode !== route) {
@@ -317,7 +330,6 @@ function renderRoutes() {
         state.vinbusAnchor = "";
         state.vinbus = null;
       }
-      openMapFor(route);
     });
     routesEl.append(chip);
   }
@@ -479,20 +491,26 @@ function renderGroupedBuses(target, buses, append = false) {
   }
 }
 
+function arrivalsCount() {
+  const inFilter = (bus) => inRouteFilter(bus.fleet);
+  const shown = state.buses.filter(inFilter).length;
+  const count = state.routeFilters.length ? `${shown}/${state.buses.length} xe` : `${state.buses.length} xe`;
+  const depotCount = shown ? 0 : state.depot.filter(inFilter).length;
+  const depotText = depotCount ? ` · ${depotCount} xe sắp về bến` : "";
+  return `${count}${depotText} · cập nhật ${formatClock(state.arrivalsAt || new Date())}`;
+}
+
 function renderBuses() {
-  const buses = state.buses.filter((bus) => {
-    if (!state.routeFilter) return true;
-    return bus.fleet === state.routeFilter;
-  });
+  const buses = state.buses.filter((bus) => inRouteFilter(bus.fleet));
   if (!buses.length) {
     busesEl.innerHTML = "";
     const empty = document.createElement("p");
     empty.className = "empty";
-    empty.textContent = state.routeFilter
-      ? `Không có xe tuyến ${state.routeFilter} sắp tới.`
+    empty.textContent = state.routeFilters.length
+      ? `Không có xe tuyến ${state.routeFilters.join(", ")} sắp tới.`
       : "Chưa có xe nào sắp tới điểm này.";
     busesEl.append(empty);
-    const depot = state.depot.filter((bus) => !state.routeFilter || bus.fleet === state.routeFilter);
+    const depot = state.depot.filter((bus) => inRouteFilter(bus.fleet));
     if (depot.length) {
       const block = document.createElement("section");
       block.className = "depot";
@@ -573,12 +591,8 @@ async function loadArrivals() {
     state.buses = parseBuses(data);
     state.depot = parseBuses({ dt: data.depot });
     renderBuses();
-    const inFilter = (bus) => !state.routeFilter || bus.fleet === state.routeFilter;
-    const shown = state.buses.filter(inFilter).length;
-    const count = state.routeFilter ? `${shown}/${state.buses.length} xe` : `${state.buses.length} xe`;
-    const depotCount = shown ? 0 : state.depot.filter(inFilter).length;
-    const depotText = depotCount ? ` · ${depotCount} xe sắp về bến` : "";
-    setStatus(`${count}${depotText} · cập nhật ${formatClock(new Date())}`);
+    state.arrivalsAt = new Date();
+    setStatus(arrivalsCount());
   } catch (error) {
     setStatus(error.message, true);
   } finally {
@@ -1126,12 +1140,15 @@ function plateKey(plate) {
 }
 
 // Từ màn "Xe sắp tới": mở bản đồ chỉ hiện một tuyến; có biển số thì đưa bản đồ tới xe đó.
+// fleet có thể là một tuyến hoặc nhiều tuyến ("32,41" / mảng, từ link).
 function openMapFor(fleet, plate = "") {
   if (state.busStopKey !== stopKey(state.stop)) resetMapBuses();
+  const wanted = Array.isArray(fleet) ? fleet : String(fleet || "").split(",").filter(Boolean);
   const fleets = mapFleetNames();
   for (const bus of state.buses) fleets.add(bus.fleet || "—");
-  state.mapHidden = new Set([...fleets].filter((name) => name !== fleet));
-  state.mapFleet = fleet && fleet !== "—" ? fleet : "";
+  for (const name of wanted) fleets.add(name);
+  state.mapHidden = new Set([...fleets].filter((name) => !wanted.includes(name)));
+  state.mapFleet = wanted.length === 1 && wanted[0] !== "—" ? wanted[0] : "";
   state.mapFocus = plate ? plateKey(plate) : "";
   state.mapFocused = state.mapFocus;
   state.mapFittedFor = "";
@@ -1921,7 +1938,7 @@ function selectStop(stop, { remember = true } = {}) {
     nearNoteEl.hidden = true; // người dùng tự chọn điểm: bỏ ghi chú "điểm gần nhất"
   }
   state.stop = stop;
-  state.routeFilter = "";
+  state.routeFilters = [];
   state.buses = [];
   state.depot = [];
   showView("arrivals");
@@ -2523,9 +2540,7 @@ function renderCommutes(list, times) {
     item.append(badge, info, eta, remove);
     item.addEventListener("click", () => {
       selectStop(row.stop);
-      state.routeFilter = row.route;
-      renderRoutes();
-      renderBuses();
+      setRouteFilters([row.route]);
     });
     commutesEl.append(item);
   }
@@ -2702,9 +2717,7 @@ function renderPlan(data) {
         go.append(iconSvg("clock"), `Xe ${leg.route} sắp tới`);
         go.addEventListener("click", () => {
           selectStop({ id: leg.from.id, name: leg.from.name, street: "", routes: [leg.route], lat: leg.from.lat, lng: leg.from.lng });
-          state.routeFilter = leg.route;
-          renderRoutes();
-          renderBuses();
+          setRouteFilters([leg.route]);
         });
         step.append(title, lines, ...(wait ? [wait] : []), go);
       }
@@ -2738,16 +2751,16 @@ async function resolveLinkPlace(place) {
 function readLink() {
   const parts = location.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   const params = new URLSearchParams(location.search);
-  const route = routeCode(params.get("route") || "");
+  const routes = routeList(params.get("route") || "").slice(0, 20);
   switch ((parts[0] || "").toLowerCase()) {
     case "stop":
       return {
         screen: "stop",
         stop: parts[1] ? linkPlace(parts[1], params.get("name")) : linkPlace(`${params.get("lat")},${params.get("lng")}`, params.get("name")),
-        route,
+        routes,
       };
     case "map":
-      return { screen: "map", route, stop: linkPlace(params.get("stop"), params.get("name")) };
+      return { screen: "map", routes, stop: linkPlace(params.get("stop"), params.get("name")) };
     case "plan":
       return {
         screen: "plan",
@@ -2771,17 +2784,13 @@ async function openLink(link) {
       return;
     }
     selectStop(stop);
-    if (link.route) {
-      state.routeFilter = link.route;
-      renderRoutes();
-      renderBuses();
-    }
+    if (link.routes.length) setRouteFilters(link.routes);
     return;
   }
   if (link.screen === "map") {
     const stop = await resolveLinkPlace(link.stop);
     if (stop) selectStop(stop);
-    if (link.route) openMapFor(link.route);
+    if (link.routes.length) openMapFor(link.routes);
     else showView("map");
     return;
   }
@@ -2804,27 +2813,50 @@ async function openLink(link) {
   if (link.screen === "favorites") showView("favorites");
 }
 
-function shareLink(stop, route) {
+// Mã tuyến chỉ có chữ số và chữ cái nên để nguyên dấu phẩy cho link dễ đọc: route=32,41.
+const routeQuery = (routes) => routes.map(encodeURIComponent).join(",");
+
+function shareLink(stop, routes = []) {
   const base = `${location.origin}/stop`;
-  if (stop.id) return `${base}/${encodeURIComponent(stop.id)}${route ? `?route=${encodeURIComponent(route)}` : ""}`;
+  const tail = routes.length ? `route=${routeQuery(routes)}` : "";
+  if (stop.id) return `${base}/${encodeURIComponent(stop.id)}${tail ? `?${tail}` : ""}`;
   const params = new URLSearchParams({ lat: stop.lat, lng: stop.lng, name: stop.name || "" });
-  if (route) params.set("route", route);
-  return `${base}?${params.toString()}`;
+  return `${base}?${params.toString()}${tail ? `&${tail}` : ""}`;
 }
 
-document.querySelector("#share").addEventListener("click", async () => {
-  if (!state.stop) return;
-  const url = shareLink(state.stop, state.routeFilter);
-  const title = `${state.stop.name}${state.routeFilter ? ` · tuyến ${state.routeFilter}` : ""}`;
+// Bản đồ: điểm đang xem + các tuyến đang hiện (khi đã ẩn bớt).
+function mapShareLink(stop, routes = []) {
+  const parts = [];
+  if (stop?.id) parts.push(`stop=${encodeURIComponent(stop.id)}`);
+  else if (Number.isFinite(Number(stop?.lat))) parts.push(`stop=${stop.lat},${stop.lng}`, `name=${encodeURIComponent(stop.name || "")}`);
+  if (routes.length) parts.push(`route=${routeQuery(routes)}`);
+  return `${location.origin}/map${parts.length ? `?${parts.join("&")}` : ""}`;
+}
+
+async function shareUrl(title, url, statusTarget) {
   try {
     if (navigator.share) await navigator.share({ title, url });
     else {
       await navigator.clipboard.writeText(url);
-      statusEl.textContent = "Đã chép link điểm này.";
+      statusTarget.textContent = "Đã chép link.";
     }
   } catch {
     // Người dùng bỏ chia sẻ.
   }
+}
+
+document.querySelector("#share").addEventListener("click", () => {
+  if (!state.stop) return;
+  const routes = state.routeFilters;
+  shareUrl(`${state.stop.name}${routes.length ? ` · tuyến ${routes.join(", ")}` : ""}`, shareLink(state.stop, routes), statusEl);
+});
+
+document.querySelector("#map-share").addEventListener("click", () => {
+  const fleets = mapFleetNames();
+  fleets.delete("—");
+  const shown = state.mapHidden.size ? [...fleets].filter((fleet) => fleetShown(fleet)) : [];
+  const title = `Xe trên bản đồ${state.stop ? ` · ${state.stop.name}` : ""}${shown.length ? ` · tuyến ${shown.join(", ")}` : ""}`;
+  shareUrl(title, mapShareLink(state.stop, shown), document.querySelector("#map-status"));
 });
 
 async function boot() {
