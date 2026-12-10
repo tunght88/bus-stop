@@ -474,7 +474,7 @@ function Arrivals({
   const single = picked.length === 1 ? picked[0] : ""; // chuyến quen chỉ lưu được một tuyến
   const togglePicked = (code) =>
     setPicked((list) => (list.includes(code) ? list.filter((item) => item !== code) : [...list, code]));
-  const busy = useRef(false);
+  const busy = useRef(null); // điểm đang hỏi giờ xe
   const initialRef = useRef(initialFilter);
   initialRef.current = initialFilter;
 
@@ -485,20 +485,25 @@ function Arrivals({
     return Number.isFinite(meters) && meters <= WALK_SHOW_METERS ? meters : null;
   }, [stop, userPos]);
 
+  // busy giữ điểm đang hỏi: đổi điểm giữa chừng (vd mở bằng link) thì hỏi ngay điểm mới
+  // và bỏ kết quả đến muộn của điểm cũ.
   const load = useCallback(async () => {
-    if (!stop || busy.current) return;
-    busy.current = true;
+    if (!stop || busy.current === stop) return;
+    busy.current = stop;
     setLoading(true);
     try {
       // Hỏi server trước (nhanh); gọi thẳng VinBus từ điện thoại có lúc mất 15–25 giây.
       const result = await fetchArrivals(stop);
+      if (busy.current !== stop) return;
       setData(result);
       setStatus(`${result.dt.length} xe · cập nhật ${clock()}`);
     } catch (error) {
-      setStatus(error.message || "Không lấy được giờ xe.");
+      if (busy.current === stop) setStatus(error.message || "Không lấy được giờ xe.");
     } finally {
-      busy.current = false;
-      setLoading(false);
+      if (busy.current === stop) {
+        busy.current = null;
+        setLoading(false);
+      }
     }
   }, [stop]);
 

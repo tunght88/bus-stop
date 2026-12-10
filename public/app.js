@@ -575,16 +575,25 @@ async function loadPlaces() {
   }
 }
 
+// Mỗi lần hỏi có một số vé: đổi điểm giữa chừng (vd mở bằng link) thì bỏ kết quả của điểm cũ,
+// không để xe của điểm cũ hiện dưới tên điểm mới.
+let arrivalsTicket = 0;
 async function loadArrivals() {
-  if (!state.stop || state.loading) return;
+  if (!state.stop) return;
+  const stop = state.stop;
+  const key = stopKey(stop);
+  if (state.loading && state.loadingKey === key) return; // đang hỏi đúng điểm này rồi
+  const ticket = ++arrivalsTicket;
   state.loading = true;
+  state.loadingKey = key;
   refreshBtn.classList.add("loading");
   setStatus("Đang cập nhật…");
   try {
     await loadPlaces();
-    const params = stopParams(state.stop);
-    if (state.stop.routes?.length) params.set("routes", state.stop.routes.slice(0, 30).join(","));
+    const params = stopParams(stop);
+    if (stop.routes?.length) params.set("routes", stop.routes.slice(0, 30).join(","));
     const data = await getJson(`/api/arrivals?${params.toString()}`);
+    if (ticket !== arrivalsTicket) return;
     if (data.success === false) {
       throw new Error(data.msg || "timbus.vn từ chối yêu cầu.");
     }
@@ -594,10 +603,12 @@ async function loadArrivals() {
     state.arrivalsAt = new Date();
     setStatus(arrivalsCount());
   } catch (error) {
-    setStatus(error.message, true);
+    if (ticket === arrivalsTicket) setStatus(error.message, true);
   } finally {
-    state.loading = false;
-    refreshBtn.classList.remove("loading");
+    if (ticket === arrivalsTicket) {
+      state.loading = false;
+      refreshBtn.classList.remove("loading");
+    }
   }
 }
 
