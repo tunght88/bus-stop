@@ -2686,7 +2686,9 @@ function renderPlan(data) {
             ? `Theo lịch chạy (chưa có vị trí tàu thật) · tính ~${leg.wait.minutes} phút vào ga và chờ tàu`
             : leg.wait.live
               ? `Xe ${leg.wait.plate ? formatPlate(leg.wait.plate) : leg.route} tới trạm ~${planClock((data.at || Date.now()) + leg.wait.busIn * 1000)} · chờ ${leg.wait.minutes < 1 ? "dưới 1" : `~${leg.wait.minutes}`} phút`
-              : `Chưa thấy xe đang tới · tính chờ ~${leg.wait.minutes} phút`;
+              : leg.wait.missedIn != null
+                ? `Xe gần nhất tới trạm ~${planClock((data.at || Date.now()) + leg.wait.missedIn * 1000)}, ra không kịp · tính chờ chuyến sau ~${leg.wait.minutes} phút`
+                : `Chưa thấy xe đang tới · tính chờ ~${leg.wait.minutes} phút`;
         }
         if (metro) {
           step.append(title, lines, ...(wait ? [wait] : []));

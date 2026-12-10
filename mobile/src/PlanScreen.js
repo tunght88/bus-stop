@@ -18,7 +18,12 @@ function waitText(leg, at) {
   const wait = leg.wait;
   if (!wait) return "";
   if (wait.schedule) return `Theo lịch chạy (chưa có vị trí tàu thật) · tính ~${wait.minutes} phút vào ga và chờ tàu`;
-  if (!wait.live) return `Chưa thấy xe đang tới · tính chờ ~${wait.minutes} phút`;
+  if (!wait.live) {
+    if (wait.missedIn != null) {
+      return `Xe gần nhất tới trạm ~${hhmm((at || Date.now()) + wait.missedIn * 1000)}, ra không kịp · tính chờ chuyến sau ~${wait.minutes} phút`;
+    }
+    return `Chưa thấy xe đang tới · tính chờ ~${wait.minutes} phút`;
+  }
   const bus = wait.plate ? formatPlate(wait.plate) : leg.route;
   const minutes = wait.minutes < 1 ? "dưới 1" : `~${wait.minutes}`;
   return `Xe ${bus} tới trạm ~${hhmm((at || Date.now()) + wait.busIn * 1000)} · chờ ${minutes} phút`;

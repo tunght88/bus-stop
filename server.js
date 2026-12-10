@@ -326,12 +326,14 @@ const {
 // Tìm đường A → B (đi thẳng hoặc đổi tuyến một lần) và điểm dừng quanh một vị trí.
 const PLAN_ARRIVALS_TTL = 20 * 1000;
 const planArrivals = new Map(); // id trạm timbus → { at, rows: Promise }
-function plannerArrivalsAt(stationId) {
+// Xe sắp tới một trạm cho tìm đường: cùng nguồn với màn "Xe sắp tới" (timbus + VinBus của điểm gộp).
+function plannerArrivalsAt(stop) {
+  const stationId = stop.id;
   const now = Date.now();
   const cached = planArrivals.get(stationId);
   if (cached && now - cached.at < PLAN_ARRIVALS_TTL) return cached.rows;
   if (planArrivals.size > 2000) planArrivals.clear();
-  const rows = live.timbusArrivals(stationId).catch(() => {
+  const rows = mergedArrivals(stationId, stop.lat, stop.lng, [], { depot: false }).then((data) => data.dt || []).catch(() => {
     planArrivals.delete(stationId);
     return [];
   });
