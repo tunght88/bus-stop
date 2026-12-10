@@ -9,6 +9,7 @@ import { serverJson } from "./net";
 import { isOpen, onMapMessage, rewatch, setWatches } from "./mapSocket";
 import { clock, formatMeters, formatPlate, formatSeconds, sortRoutes } from "./format";
 import { colors } from "./theme";
+import Icon from "./Icon";
 
 const REFRESH_MS = 4000; // kiểm tra socket; chỉ tự hỏi nguồn khi socket im lặng
 const SOCKET_SILENT_MS = 15000; // server đẩy mỗi ~5 giây
@@ -793,7 +794,7 @@ function BusCard({ bus, onClose }) {
         {!bus.stale && bus.speed ? <Text style={styles.cardNote}>{bus.speed} km/h</Text> : null}
       </View>
       <Pressable onPress={onClose} style={styles.close} accessibilityLabel="Đóng">
-        <Text style={styles.closeText}>✕</Text>
+        <Icon name="close" size={18} color={colors.muted} />
       </Pressable>
     </View>
   );
@@ -807,12 +808,13 @@ function StopCard({ stop, onPick, onClose }) {
         <Text style={styles.cardText} numberOfLines={2}>
           Tuyến {sortRoutes(stop.routes || []).join(", ") || "—"}
         </Text>
-        <Pressable onPress={onPick} style={styles.cardButton}>
+        <Pressable onPress={onPick} style={[styles.cardButton, { flexDirection: "row", alignItems: "center", gap: 6 }]}>
+          <Icon name="clock" size={15} color="#fff" />
           <Text style={styles.cardButtonText}>Xem xe tại điểm này</Text>
         </Pressable>
       </View>
       <Pressable onPress={onClose} style={styles.close} accessibilityLabel="Đóng">
-        <Text style={styles.closeText}>✕</Text>
+        <Icon name="close" size={18} color={colors.muted} />
       </Pressable>
     </View>
   );

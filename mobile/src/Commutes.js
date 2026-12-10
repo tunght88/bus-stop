@@ -4,6 +4,7 @@ import { AppState, Pressable, StyleSheet, Text, View } from "react-native";
 import { fetchArrivals } from "./arrivals";
 import { arriveAt, formatSeconds } from "./format";
 import { colors } from "./theme";
+import Icon from "./Icon";
 
 const REFRESH_MS = 30000;
 export const COMMUTE_MAX = 6;
@@ -76,7 +77,10 @@ export default function Commutes({ list, onOpen, onRemove }) {
   if (!list.length) return null;
   return (
     <View style={styles.box}>
-      <Text style={styles.title}>Chuyến quen</Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+        <Icon name="clock" size={15} color={colors.muted} />
+        <Text style={styles.title}>Chuyến quen</Text>
+      </View>
       {list.map((item) => {
         const key = commuteKey(item);
         const time = times[key];

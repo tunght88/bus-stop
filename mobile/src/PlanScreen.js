@@ -6,6 +6,7 @@ import { formatMeters, formatPlate } from "./format";
 import { serverJson } from "./net";
 import { addAlert, ARRIVE_METERS } from "./alerts";
 import { colors } from "./theme";
+import Icon from "./Icon";
 
 const HERE = { here: true, name: "Vị trí của tôi" };
 
@@ -55,7 +56,10 @@ function PlacePicker({ label, value, onChange, allowHere, ready }) {
                 setOpen(false);
               }}
             >
-              <Text style={styles.resultName}>📍 Vị trí của tôi</Text>
+              <View style={styles.inline}>
+                <Icon name="locate" size={16} color={colors.green} />
+                <Text style={styles.resultName}>Vị trí của tôi</Text>
+              </View>
             </Pressable>
           ) : null}
           {results.map((stop, i) => (
@@ -79,9 +83,10 @@ function PlacePicker({ label, value, onChange, allowHere, ready }) {
           </Pressable>
         </View>
       ) : (
-        <Pressable onPress={() => setOpen(true)} style={styles.value}>
-          <Text style={[styles.valueText, !value && styles.muted]} numberOfLines={1}>
-            {value ? (value.here ? "📍 Vị trí của tôi" : value.name) : "Chọn điểm…"}
+        <Pressable onPress={() => setOpen(true)} style={[styles.value, styles.inline]}>
+          <Icon name={value?.here ? "locate" : value ? "pin" : "search"} size={16} color={value?.here ? colors.green : colors.muted} />
+          <Text style={[styles.valueText, !value && styles.muted, { flex: 1 }]} numberOfLines={1}>
+            {value ? (value.here ? "Vị trí của tôi" : value.name) : "Chọn điểm…"}
           </Text>
         </Pressable>
       )}
@@ -137,11 +142,13 @@ export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals
     <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
       <View style={styles.card}>
         <PlacePicker label="Đi từ" value={from} onChange={(v) => { setFrom(v); setResult(null); }} allowHere ready={ready} />
-        <Pressable onPress={swap} style={styles.swap} accessibilityLabel="Đổi chiều">
-          <Text style={styles.swapText}>⇅ Đổi chiều</Text>
+        <Pressable onPress={swap} style={[styles.swap, styles.inline]} accessibilityLabel="Đổi chiều">
+          <Icon name="swap" size={16} color="#1d4ed8" />
+          <Text style={styles.swapText}>Đổi chiều</Text>
         </Pressable>
         <PlacePicker label="Đến" value={to} onChange={(v) => { setTo(v); setResult(null); }} allowHere={false} ready={ready} />
-        <Pressable style={styles.primary} onPress={search} disabled={loading}>
+        <Pressable style={[styles.primary, styles.inline, { justifyContent: "center" }]} onPress={search} disabled={loading}>
+          <Icon name="arrow" size={18} color="#fff" />
           <Text style={styles.primaryText}>{loading ? "Đang tìm…" : "Tìm đường"}</Text>
         </Pressable>
         {error ? <Text style={styles.error}>{error}</Text> : null}
@@ -170,11 +177,10 @@ export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals
           <View style={styles.routeRow}>
             {option.legs.filter((leg) => leg.type === "bus").map((leg, i) => (
               <View key={i} style={styles.routeRow}>
-                {i ? <Text style={styles.muted}>›</Text> : null}
-                <View style={[styles.badge, leg.mode === "metro" && styles.badgeMetro]}>
-                  <Text style={[styles.badgeText, leg.mode === "metro" && styles.badgeMetroText]}>
-                    {leg.mode === "metro" ? `🚆 ${leg.route}` : leg.route}
-                  </Text>
+                {i ? <Icon name="next" size={16} color={colors.muted} /> : null}
+                <View style={[styles.badge, styles.inline, leg.mode === "metro" && styles.badgeMetro]}>
+                  {leg.mode === "metro" ? <Icon name="train" size={15} color="#fff" /> : null}
+                  <Text style={[styles.badgeText, leg.mode === "metro" && styles.badgeMetroText]}>{leg.route}</Text>
                 </View>
               </View>
             ))}
@@ -182,17 +188,23 @@ export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals
           {option.legs.map((leg, i) =>
             leg.type === "walk" ? (
               leg.meters >= 20 ? (
-                <Text key={i} style={styles.walk}>
-                  🚶 Đi bộ {formatMeters(leg.meters)} (~{leg.minutes} phút) tới {leg.to}
-                </Text>
+                <View key={i} style={styles.inline}>
+                  <Icon name="walk" size={16} color={colors.muted} />
+                  <Text style={[styles.walk, { flex: 1 }]}>
+                    Đi bộ {formatMeters(leg.meters)} (~{leg.minutes} phút) tới {leg.to}
+                  </Text>
+                </View>
               ) : null
             ) : (
               <View key={i} style={styles.leg}>
-                <Text style={styles.legTitle}>
-                  {leg.mode === "metro"
-                    ? `🚆 Tàu điện ${leg.route} · ${leg.stops} ga · ~${leg.minutes} phút`
-                    : `🚌 Tuyến ${leg.route} · ${leg.stops} trạm · ~${leg.minutes} phút`}
-                </Text>
+                <View style={styles.inline}>
+                  <Icon name={leg.mode === "metro" ? "train" : "bus"} size={17} color={leg.mode === "metro" ? "#0b6aa2" : colors.ink} />
+                  <Text style={[styles.legTitle, { flex: 1 }]}>
+                    {leg.mode === "metro"
+                      ? `Tàu điện ${leg.route} · ${leg.stops} ga · ~${leg.minutes} phút`
+                      : `Tuyến ${leg.route} · ${leg.stops} trạm · ~${leg.minutes} phút`}
+                  </Text>
+                </View>
                 <Text style={styles.legLine}>Lên: {leg.from.name}</Text>
                 <Text style={styles.legLine}>Xuống: {leg.to.name}</Text>
                 <Text style={styles.muted} numberOfLines={1}>
@@ -203,12 +215,14 @@ export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals
                 ) : null}
                 <View style={styles.legButtons}>
                   {leg.mode === "metro" ? null : (
-                    <Pressable style={styles.small} onPress={() => onShowArrivals(leg.from, leg.route)}>
+                    <Pressable style={[styles.small, styles.inline]} onPress={() => onShowArrivals(leg.from, leg.route)}>
+                      <Icon name="clock" size={15} color={colors.ink} />
                       <Text style={styles.smallText}>Xe {leg.route} sắp tới</Text>
                     </Pressable>
                   )}
-                  <Pressable style={styles.small} onPress={() => alertArrive(leg.to)}>
-                    <Text style={styles.smallText}>🔔 Báo khi sắp xuống</Text>
+                  <Pressable style={[styles.small, styles.inline]} onPress={() => alertArrive(leg.to)}>
+                    <Icon name="bell" size={15} color={colors.ink} />
+                    <Text style={styles.smallText}>Báo khi sắp xuống</Text>
                   </Pressable>
                 </View>
               </View>
@@ -231,6 +245,7 @@ const styles = StyleSheet.create({
   scroll: { padding: 12, paddingBottom: 24, gap: 10 },
   card: { backgroundColor: colors.card, borderRadius: 16, borderWidth: 1, borderColor: colors.line, padding: 12, gap: 8 },
   picker: { gap: 4 },
+  inline: { flexDirection: "row", alignItems: "center", gap: 6 },
   waitLive: { fontSize: 13, fontWeight: "600", color: colors.green },
   pickerLabel: { fontSize: 12, fontWeight: "700", color: colors.muted },
   value: { borderWidth: 1, borderColor: colors.line, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 11 },

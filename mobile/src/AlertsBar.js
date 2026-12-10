@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { AppState, Pressable, StyleSheet, Text, View } from "react-native";
 import { checkAlerts, describeAlert, loadAlerts, onAlerts, removeAlert, resumeAlerts } from "./alerts";
 import { colors } from "./theme";
+import Icon from "./Icon";
 
 const FOREGROUND_CHECK_MS = 15000;
 
@@ -33,7 +34,7 @@ export default function AlertsBar() {
     <View style={styles.bar}>
       {list.map((alert) => (
         <View key={alert.id} style={styles.row}>
-          <Text style={styles.bell}>🔔</Text>
+          <Icon name="bell" size={16} color={colors.ink} filled />
           <Text style={styles.text} numberOfLines={2}>
             {describeAlert(alert)}
           </Text>

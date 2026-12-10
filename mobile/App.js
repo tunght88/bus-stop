@@ -40,6 +40,7 @@ import useUserLocation from "./src/useUserLocation";
 import Commutes, { COMMUTE_MAX, commuteKey } from "./src/Commutes";
 import AlertsBar from "./src/AlertsBar";
 import PlanScreen from "./src/PlanScreen";
+import Icon from "./src/Icon";
 import { addAlert, ARRIVE_METERS } from "./src/alerts";
 
 const { metersBetween } = places;
@@ -267,6 +268,7 @@ function Main() {
           style={[styles.netButton, tab === "network" && styles.netButtonActive]}
           accessibilityLabel="Nhật ký mạng"
         >
+          <Icon name="signal" size={16} color={tab === "network" ? "#fff" : colors.ink} />
           <Text style={[styles.netButtonText, tab === "network" && styles.tabTextActive]}>Mạng</Text>
         </Pressable>
       </View>
@@ -314,19 +316,39 @@ function Main() {
         {tab === "network" && <NetworkLog />}
       </View>
       <View style={styles.tabs}>
-        <TabButton label="Sắp tới" active={tab === "arrivals"} onPress={() => setTab("arrivals")} />
-        <TabButton label="Bản đồ" active={tab === "map"} onPress={() => setTab("map")} />
-        <TabButton label="Tìm đường" active={tab === "plan"} onPress={() => setTab("plan")} />
-        <TabButton label="Tìm điểm" active={tab === "search"} onPress={() => setTab("search")} />
-        <TabButton label={`Yêu thích ${favorites.length + favRoutes.length}`} active={tab === "favorites"} onPress={() => setTab("favorites")} />
+        <TabButton icon="clock" label="Sắp tới" active={tab === "arrivals"} onPress={() => setTab("arrivals")} />
+        <TabButton icon="map" label="Bản đồ" active={tab === "map"} onPress={() => setTab("map")} />
+        <TabButton icon="arrow" label="Tìm đường" active={tab === "plan"} onPress={() => setTab("plan")} />
+        <TabButton icon="search" label="Tìm điểm" active={tab === "search"} onPress={() => setTab("search")} />
+        <TabButton
+          icon="star"
+          label="Yêu thích"
+          count={favorites.length + favRoutes.length}
+          active={tab === "favorites"}
+          onPress={() => setTab("favorites")}
+        />
       </View>
     </SafeAreaView>
   );
 }
 
-function TabButton({ label, active, onPress }) {
+function TabButton({ icon, label, count, active, onPress }) {
   return (
-    <Pressable onPress={onPress} style={[styles.tab, active && styles.tabActive]} accessibilityRole="tab" accessibilityState={{ selected: active }}>
+    <Pressable
+      onPress={onPress}
+      style={[styles.tab, active && styles.tabActive]}
+      accessibilityRole="tab"
+      accessibilityLabel={count ? `${label} (${count})` : label}
+      accessibilityState={{ selected: active }}
+    >
+      <View>
+        <Icon name={icon} size={22} color={active ? "#fff" : colors.ink} filled={active && icon === "star"} />
+        {count ? (
+          <View style={styles.tabCount}>
+            <Text style={styles.tabCountText}>{count > 99 ? "99+" : count}</Text>
+          </View>
+        ) : null}
+      </View>
       <Text style={[styles.tabText, active && styles.tabTextActive]} numberOfLines={1}>
         {label}
       </Text>
@@ -473,6 +495,7 @@ function Arrivals({
         <View style={styles.empty}>
           <Text style={styles.emptyText}>Chưa chọn điểm dừng.</Text>
           <Pressable style={styles.primary} onPress={onSearch}>
+            <Icon name="search" size={18} color="#fff" />
             <Text style={styles.primaryText}>Tìm điểm dừng</Text>
           </Pressable>
         </View>
@@ -488,11 +511,15 @@ function Arrivals({
       <Commutes list={commutes} onOpen={onOpenCommute} onRemove={onRemoveCommute} />
       {nearNote ? (
         <View style={styles.nearNote}>
-          <Text style={styles.nearText}>📍 Điểm gần bạn nhất · {formatMeters(nearNote.meters)}</Text>
+          <View style={styles.inline}>
+            <Icon name="pin" size={16} color={colors.green} />
+            <Text style={styles.nearText}>Điểm gần bạn nhất · {formatMeters(nearNote.meters)}</Text>
+          </View>
           {nearNote.previous ? (
-            <Pressable onPress={onBackToPrevious} hitSlop={6} style={{ flexShrink: 1 }}>
-              <Text style={styles.mapLink} numberOfLines={1}>
-                ‹ Về {nearNote.previous.name}
+            <Pressable onPress={onBackToPrevious} hitSlop={6} style={[styles.inline, { flexShrink: 1 }]}>
+              <Icon name="back" size={16} color="#1d4ed8" />
+              <Text style={[styles.mapLink, { flexShrink: 1 }]} numberOfLines={1}>
+                Về {nearNote.previous.name}
               </Text>
             </Pressable>
           ) : null}
@@ -506,7 +533,7 @@ function Arrivals({
             <Text style={styles.muted}>{stop.id ? `Mã ${stop.id}` : "Trạm VinBus"}</Text>
           </View>
           <Pressable onPress={onFavorite} style={[styles.iconButton, isFavorite && styles.iconButtonOn]} accessibilityLabel={isFavorite ? "Bỏ lưu điểm" : "Lưu điểm"}>
-            <Text style={styles.iconText}>{isFavorite ? "★" : "☆"}</Text>
+            <Icon name="star" size={22} color={isFavorite ? "#b7791f" : colors.ink} filled={isFavorite} />
           </Pressable>
         </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips}>
@@ -516,7 +543,12 @@ function Arrivals({
           ))}
         </ScrollView>
         <Text style={styles.status}>{loading && !data ? "Đang cập nhật…" : status}</Text>
-        {walkMeters != null ? <Text style={styles.walkLine}>🚶 Từ chỗ bạn: {formatWalk(walkMeters)}</Text> : null}
+        {walkMeters != null ? (
+          <View style={[styles.inline, { marginTop: 6 }]}>
+            <Icon name="walk" size={16} color={colors.ink} />
+            <Text style={[styles.walkLine, { marginTop: 0 }]}>Từ chỗ bạn: {formatWalk(walkMeters)}</Text>
+          </View>
+        ) : null}
         <View style={styles.cardActions}>
           {filter ? (
             <Pressable
@@ -524,13 +556,15 @@ function Arrivals({
               style={[styles.small, commuteOn && styles.smallOn]}
               accessibilityLabel={commuteOn ? "Bỏ chuyến quen" : "Lưu chuyến quen"}
             >
-              <Text style={styles.smallText}>{commuteOn ? `★ Chuyến quen: ${filter}` : `☆ Lưu chuyến quen: tuyến ${filter}`}</Text>
+              <Icon name="clock" size={15} color={commuteOn ? "#b7791f" : colors.ink} />
+              <Text style={styles.smallText}>{commuteOn ? `Chuyến quen: ${filter}` : `Lưu chuyến quen: tuyến ${filter}`}</Text>
             </Pressable>
           ) : (
             <Text style={styles.hintSmall}>Chọn một tuyến để lưu "chuyến quen".</Text>
           )}
           <Pressable onPress={alertArrive} style={styles.small}>
-            <Text style={styles.smallText}>🔔 Báo khi tới gần điểm này</Text>
+            <Icon name="bell" size={15} color={colors.ink} />
+            <Text style={styles.smallText}>Báo khi tới gần điểm này</Text>
           </Pressable>
         </View>
       </View>
@@ -602,7 +636,7 @@ function FleetCard({ group, onMap, favRoutes, onToggleRoute, onAlert, walkMeters
             style={[styles.starButton, starred && styles.iconButtonOn]}
             accessibilityLabel={starred ? `Bỏ tuyến ${code} khỏi yêu thích` : `Lưu tuyến ${code} vào yêu thích`}
           >
-            <Text style={styles.starText}>{starred ? "★" : "☆"}</Text>
+            <Icon name="star" size={18} color={starred ? "#b7791f" : colors.ink} filled={starred} />
           </Pressable>
         ) : null}
         {code && onAlert ? (
@@ -612,10 +646,10 @@ function FleetCard({ group, onMap, favRoutes, onToggleRoute, onAlert, walkMeters
             style={styles.starButton}
             accessibilityLabel={`Báo khi xe ${code} sắp tới`}
           >
-            <Text style={styles.bellText}>🔔</Text>
+            <Icon name="bell" size={17} color={colors.ink} />
           </Pressable>
         ) : null}
-        <Text style={styles.mapLink}>Bản đồ ›</Text>
+        <Icon name="map" size={20} color="#1d4ed8" />
       </Pressable>
       {group.buses.map((bus, index) => {
         const soon = Number(bus.TimeRemained) < 180;
@@ -704,6 +738,7 @@ function Search({ ready, error, onPick, recent, onClearRecent }) {
           clearButtonMode="while-editing"
         />
         <Pressable style={styles.secondary} onPress={findNear} disabled={locating}>
+          <Icon name="locate" size={17} color={colors.ink} />
           <Text style={styles.secondaryText}>{locating ? "Đang tìm…" : "Gần tôi"}</Text>
         </Pressable>
       </View>
@@ -711,8 +746,12 @@ function Search({ ready, error, onPick, recent, onClearRecent }) {
       {searching && !results.length ? <Text style={styles.note}>Không tìm thấy điểm nào.</Text> : null}
       {showRecent ? (
         <View style={styles.recentHead}>
-          <Text style={styles.recentTitle}>Gần đây</Text>
-          <Pressable onPress={onClearRecent} hitSlop={8} accessibilityLabel="Xóa điểm gần đây">
+          <View style={styles.inline}>
+            <Icon name="clock" size={15} color={colors.muted} />
+            <Text style={styles.recentTitle}>Gần đây</Text>
+          </View>
+          <Pressable onPress={onClearRecent} hitSlop={8} accessibilityLabel="Xóa điểm gần đây" style={styles.inline}>
+            <Icon name="trash" size={15} color="#1d4ed8" />
             <Text style={styles.mapLink}>Xóa</Text>
           </Pressable>
         </View>
@@ -768,6 +807,7 @@ function Favorites({ list, current, onPick, onRemove, routes, onToggleRoute, onM
           style={styles.input}
         />
         <Pressable style={styles.secondary} onPress={addRoute}>
+          <Icon name="plus" size={17} color={colors.ink} />
           <Text style={styles.secondaryText}>Thêm</Text>
         </Pressable>
       </View>
@@ -783,13 +823,13 @@ function Favorites({ list, current, onPick, onRemove, routes, onToggleRoute, onM
                 <Text style={styles.badgeText}>{item}</Text>
               </Pressable>
               <Pressable onPress={() => onToggleRoute(item)} style={styles.remove} accessibilityLabel={`Bỏ tuyến ${item}`}>
-                <Text style={styles.removeText}>✕</Text>
+                <Icon name="close" size={18} color={colors.muted} />
               </Pressable>
             </View>
           ))}
         </View>
       ) : (
-        <Text style={styles.note}>Chưa có tuyến nào. Bấm ☆ trên thẻ tuyến ở màn Xe sắp tới, hoặc nhập mã tuyến.</Text>
+        <Text style={styles.note}>Chưa có tuyến nào. Bấm ngôi sao trên thẻ tuyến ở màn Xe sắp tới, hoặc nhập mã tuyến.</Text>
       )}
 
       <Text style={styles.sectionTitle}>Điểm yêu thích</Text>
@@ -801,13 +841,17 @@ function Favorites({ list, current, onPick, onRemove, routes, onToggleRoute, onM
             onPress={() => onPick(item)}
             right={
               <Pressable onPress={() => onRemove(item)} style={styles.remove} accessibilityLabel="Bỏ lưu">
-                <Text style={styles.removeText}>{sameStop(item, current) ? "★" : "✕"}</Text>
+                {sameStop(item, current) ? (
+                  <Icon name="star" size={18} color="#b7791f" filled />
+                ) : (
+                  <Icon name="close" size={18} color={colors.muted} />
+                )}
               </Pressable>
             }
           />
         ))
       ) : (
-        <Text style={styles.note}>Chưa lưu điểm nào. Bấm ☆ ở màn Xe sắp tới để lưu.</Text>
+        <Text style={styles.note}>Chưa lưu điểm nào. Bấm ngôi sao ở màn Xe sắp tới để lưu.</Text>
       )}
     </ScrollView>
   );
@@ -817,16 +861,29 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.paper },
   header: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 6 },
   headerRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  netButton: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.card },
+  netButton: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.card },
   netButtonActive: { backgroundColor: colors.ink, borderColor: colors.ink },
   netButtonText: { fontSize: 12, fontWeight: "700", color: colors.ink },
   kicker: { fontSize: 11, letterSpacing: 1, color: "#b7791f", fontWeight: "700" },
   title: { fontSize: 20, fontWeight: "800", color: colors.ink },
   body: { flex: 1 },
   tabs: { flexDirection: "row", gap: 6, padding: 8, borderTopWidth: 1, borderColor: colors.line, backgroundColor: colors.paper },
-  tab: { flex: 1, paddingVertical: 10, borderRadius: 12, alignItems: "center", backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line },
+  tab: { flex: 1, paddingVertical: 7, gap: 3, borderRadius: 12, alignItems: "center", backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line },
   tabActive: { backgroundColor: colors.ink, borderColor: colors.ink },
-  tabText: { fontSize: 12, fontWeight: "600", color: colors.ink },
+  tabText: { fontSize: 11, fontWeight: "600", color: colors.ink },
+  tabCount: {
+    position: "absolute",
+    top: -6,
+    right: -12,
+    minWidth: 18,
+    height: 18,
+    paddingHorizontal: 4,
+    borderRadius: 9,
+    backgroundColor: colors.yellow,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  tabCountText: { fontSize: 10, fontWeight: "800", color: colors.ink },
   mapLink: { fontSize: 12, fontWeight: "700", color: "#1d4ed8" },
   pressed: { opacity: 0.6 },
   tabTextActive: { color: "#fff" },
@@ -858,11 +915,11 @@ const styles = StyleSheet.create({
   depotTitle: { fontSize: 13, fontWeight: "700", color: colors.muted, marginTop: 6 },
   empty: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 14 },
   emptyText: { fontSize: 15, color: colors.muted, textAlign: "center" },
-  primary: { backgroundColor: colors.ink, paddingHorizontal: 18, paddingVertical: 12, borderRadius: 12 },
+  primary: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, backgroundColor: colors.ink, paddingHorizontal: 18, paddingVertical: 12, borderRadius: 12 },
   primaryText: { color: "#fff", fontWeight: "700" },
   searchBar: { flexDirection: "row", gap: 8, padding: 12 },
   input: { flex: 1, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15 },
-  secondary: { paddingHorizontal: 14, justifyContent: "center", borderRadius: 12, backgroundColor: colors.yellow },
+  secondary: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, justifyContent: "center", borderRadius: 12, backgroundColor: colors.yellow },
   secondaryText: { fontWeight: "700", color: colors.ink },
   stopRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderColor: colors.line, backgroundColor: colors.card },
   stopRowName: { fontSize: 15, fontWeight: "700", color: colors.ink },
@@ -874,12 +931,13 @@ const styles = StyleSheet.create({
   at: { fontSize: 12, color: colors.muted, fontVariant: ["tabular-nums"] },
   walkLine: { marginTop: 6, fontSize: 13, color: colors.ink, fontWeight: "600" },
   cardActions: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 10 },
-  small: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.paper },
+  small: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.paper },
   smallOn: { backgroundColor: colors.yellowSoft, borderColor: colors.yellow },
   smallText: { fontSize: 12, fontWeight: "700", color: colors.ink },
   hintSmall: { fontSize: 12, color: colors.muted, alignSelf: "center" },
   nearNote: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8, paddingHorizontal: 4 },
   nearText: { fontSize: 13, fontWeight: "700", color: colors.green },
+  inline: { flexDirection: "row", alignItems: "center", gap: 5 },
   sectionTitle: { fontSize: 15, fontWeight: "800", color: colors.ink, paddingHorizontal: 16, paddingTop: 16 },
   routeGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 12 },
   routeItem: { flexDirection: "row", alignItems: "center", backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line, borderRadius: 14, padding: 4 },

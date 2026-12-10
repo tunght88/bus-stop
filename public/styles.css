@@ -603,6 +603,38 @@ button {
   background: #fff;
   font-size: 18px;
   cursor: pointer;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+
+/* Nút có icon + chữ (tạo trong app.js). */
+.link-button,
+.plan-ride .chip,
+.fav-route-form button,
+.stop-list-head .link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.link-button .icon,
+.plan-ride .chip .icon,
+.stop-list-head .link .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.route-badge.metro {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+.route-badge.metro .icon {
+  width: 14px;
+  height: 14px;
 }
 
 .plan-form > button[type="submit"] {

@@ -643,7 +643,7 @@ function renderRecent() {
   const clear = document.createElement("button");
   clear.type = "button";
   clear.className = "link";
-  clear.textContent = "Xóa";
+  clear.append(iconSvg("trash"), "Xóa");
   clear.addEventListener("click", () => {
     localStorage.removeItem(RECENT_KEY);
     renderRecent();
@@ -2345,7 +2345,7 @@ function showNearNote(meters, previous) {
     const back = document.createElement("button");
     back.type = "button";
     back.className = "link-button";
-    back.textContent = `‹ Về ${previous.name}`;
+    back.append(iconSvg("back"), `Về ${previous.name}`);
     back.addEventListener("click", () => selectStop(previous));
     nearNoteEl.append(back);
   }
@@ -2657,7 +2657,8 @@ function renderPlan(data) {
       const badge = document.createElement("span");
       const metro = leg.mode === "metro";
       badge.className = `route-badge${metro ? " metro" : isVinbusFleet(leg.route) ? " vinbus" : ""}`;
-      badge.textContent = metro ? `🚆 ${leg.route}` : leg.route;
+      if (metro) badge.append(iconSvg("train"));
+      badge.append(leg.route);
       badges.append(badge);
     }
     head.append(badges, time, meta);
@@ -2698,7 +2699,7 @@ function renderPlan(data) {
         const go = document.createElement("button");
         go.type = "button";
         go.className = "chip";
-        go.textContent = `Xe ${leg.route} sắp tới`;
+        go.append(iconSvg("clock"), `Xe ${leg.route} sắp tới`);
         go.addEventListener("click", () => {
           selectStop({ id: leg.from.id, name: leg.from.name, street: "", routes: [leg.route], lat: leg.from.lat, lng: leg.from.lng });
           state.routeFilter = leg.route;
