@@ -1165,7 +1165,12 @@ function githubJson(pathname) {
       {
         hostname: "api.github.com",
         path: pathname,
-        headers: { Accept: "application/vnd.github+json", "User-Agent": "hanoi-bus-race-server" },
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": "hanoi-bus-race-server",
+          // Không có token thì GitHub chỉ cho 60 lần/giờ cho mỗi IP, mà IP của Render dùng chung.
+          ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}),
+        },
         timeout: 10000,
       },
       (res) => {
@@ -1183,10 +1188,62 @@ function githubJson(pathname) {
   });
 }
 
+// Trang github.com (không phải API, nên không bị giới hạn 60 lần/giờ). Không tự theo chuyển hướng.
+function githubPage(pathname) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      { hostname: "github.com", path: pathname, headers: { "User-Agent": "hanoi-bus-race-server" }, timeout: 10000 },
+      (res) => {
+        readBody(res)
+          .then((text) => resolve({ status: res.statusCode, location: res.headers.location || "", text }))
+          .catch(reject);
+      }
+    );
+    req.on("timeout", () => req.destroy(new Error("Hết thời gian chờ GitHub.")));
+    req.on("error", reject);
+  });
+}
+
+// Dự phòng khi API từ chối: /releases/latest chuyển tới /releases/tag/<tag>, rồi đọc danh sách file của bản đó.
+async function latestReleaseFromPage() {
+  const latest = await githubPage(`/${APP_REPO}/releases/latest`);
+  const tag = decodeURIComponent((latest.location.match(/\/releases\/tag\/([^/?#]+)/) || [])[1] || "");
+  if (!tag) return null; // chưa có release
+  const page = await githubPage(`/${APP_REPO}/releases/expanded_assets/${encodeURIComponent(tag)}`);
+  if (page.status !== 200) throw new Error(`GitHub trả lỗi ${page.status}.`);
+  const assets = [];
+  const linkPattern = /href="(\/[^"]+\/releases\/download\/[^"]+\/([^"/]+))"/g;
+  for (let match; (match = linkPattern.exec(page.text)); ) {
+    const after = page.text.slice(match.index, match.index + 3000);
+    const sizeMatch = after.match(/([\d.]+)\s*(KB|MB|GB)\b/);
+    const unit = { KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 }[sizeMatch?.[2]] || 0;
+    assets.push({
+      name: decodeURIComponent(match[2]),
+      size: sizeMatch ? Math.round(Number(sizeMatch[1]) * unit) : 0,
+      browser_download_url: `https://github.com${match[1]}`,
+    });
+  }
+  return {
+    tag_name: tag,
+    html_url: `https://github.com/${APP_REPO}/releases/tag/${encodeURIComponent(tag)}`,
+    published_at: null,
+    assets,
+  };
+}
+
+async function latestRelease() {
+  try {
+    return await githubJson(`/repos/${APP_REPO}/releases/latest`);
+  } catch (error) {
+    console.log(`API GitHub không trả bản app (${error.message}), đọc trang release.`);
+    return latestReleaseFromPage();
+  }
+}
+
 async function latestApp() {
   if (appRelease.at && Date.now() - appRelease.at < APP_CACHE_MS) return appRelease.data;
   if (!appRelease.pending) {
-    appRelease.pending = githubJson(`/repos/${APP_REPO}/releases/latest`)
+    appRelease.pending = latestRelease()
       .then((release) => {
         // Bỏ bản cho máy ảo (-emulator.apk), lấy bản cho điện thoại.
         const asset = (release?.assets || []).find((item) => /\.apk$/i.test(item.name) && !/emulator/i.test(item.name));
@@ -1200,7 +1257,8 @@ async function latestApp() {
               publishedAt: release.published_at,
             }
           : null;
-        appRelease.at = Date.now();
+        // Chưa có bản nào thì hỏi lại sau 1 phút, để bản vừa đăng hiện ra nhanh.
+        appRelease.at = appRelease.data ? Date.now() : Date.now() - APP_CACHE_MS + 60 * 1000;
         return appRelease.data;
       })
       .catch((error) => {
