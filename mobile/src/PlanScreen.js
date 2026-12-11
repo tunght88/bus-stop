@@ -7,6 +7,7 @@ import { serverJson } from "./net";
 import { addAlert, ARRIVE_METERS } from "./alerts";
 import { colors } from "./theme";
 import Icon from "./Icon";
+import { clearPlanHistory, loadPlanHistory, recentPlaces, savePlanTrip } from "./planHistory";
 
 const HERE = { here: true, name: "Vị trí của tôi" };
 
@@ -15,26 +16,40 @@ function hhmm(ms) {
   return `${at.getHours()}:${String(at.getMinutes()).padStart(2, "0")}`;
 }
 
+// Dòng chờ xe của một chặng. Chặng sau (đổi tuyến) có giờ bạn ra tới trạm; nếu giờ đó dựa trên
+// ước tính (chặng trước chưa theo xe thật) thì không khẳng định "không kịp".
 function waitText(leg, at) {
   const wait = leg.wait;
   if (!wait) return "";
-  if (wait.schedule) return `Theo lịch chạy (chưa có vị trí tàu thật) · tính ~${wait.minutes} phút vào ga và chờ tàu`;
+  const clock = (seconds) => hhmm((at || Date.now()) + seconds * 1000);
+  const guess = Boolean(wait.reachGuess);
+  const reach = wait.reachIn != null ? `Bạn tới trạm ~${clock(wait.reachIn)}${guess ? " (ước tính)" : ""} · ` : "";
+  // Lỡ xe trước chỉ trong vài phút mà giờ tới lại là ước tính: chưa chắc đã lỡ.
+  const close = guess && wait.missedIn != null && wait.reachIn != null && wait.reachIn - wait.missedIn < 300;
+  if (wait.schedule) return `${reach}Theo lịch chạy (chưa có vị trí tàu thật) · tính ~${wait.minutes} phút vào ga và chờ tàu`;
   if (!wait.live) {
     if (wait.missedIn != null) {
-      return `Xe gần nhất tới trạm ~${hhmm((at || Date.now()) + wait.missedIn * 1000)}, ra không kịp · tính chờ chuyến sau ~${wait.minutes} phút`;
+      return close
+        ? `${reach}Xe gần nhất tới trạm ~${clock(wait.missedIn)}, có thể không kịp · nếu lỡ, tính chờ chuyến sau ~${wait.minutes} phút`
+        : `${reach}Xe gần nhất tới trạm ~${clock(wait.missedIn)}, ra không kịp · tính chờ chuyến sau ~${wait.minutes} phút`;
     }
-    return `Chưa thấy xe đang tới · tính chờ ~${wait.minutes} phút`;
+    return `${reach}${wait.reachIn != null ? "Chưa thấy xe tới quanh lúc đó" : "Chưa thấy xe đang tới"} · tính chờ ~${wait.minutes} phút`;
   }
   const bus = wait.plate ? formatPlate(wait.plate) : leg.route;
   const minutes = wait.minutes < 1 ? "dưới 1" : `~${wait.minutes}`;
-  const missed = wait.missedIn != null ? ` (xe trước tới ~${hhmm((at || Date.now()) + wait.missedIn * 1000)}, không kịp)` : "";
-  return `Xe ${bus} tới trạm ~${hhmm((at || Date.now()) + wait.busIn * 1000)} · chờ ${minutes} phút${missed}`;
+  const missed = wait.missedIn == null ? "" : close
+    ? ` (xe trước tới ~${clock(wait.missedIn)}, tới sớm thì có thể kịp)`
+    : ` (xe trước tới ~${clock(wait.missedIn)}, không kịp)`;
+  return `${reach}Xe ${bus} tới trạm ~${clock(wait.busIn)} · chờ ${minutes} phút${missed}`;
 }
 
-function PlacePicker({ label, value, onChange, allowHere, ready }) {
+function PlacePicker({ label, value, onChange, allowHere, ready, recent = [] }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
-  const results = open && ready && query.trim().length >= 2 ? searchStops(query, 12) : [];
+  const typed = query.trim().length >= 2;
+  const results = open && ready && typed ? searchStops(query, 12) : [];
+  // Chưa gõ gì: gợi ý các điểm đã tìm.
+  const recents = open && !query.trim() ? recent : [];
   return (
     <View style={styles.picker}>
       <Text style={styles.pickerLabel}>{label}</Text>
@@ -62,6 +77,22 @@ function PlacePicker({ label, value, onChange, allowHere, ready }) {
               </View>
             </Pressable>
           ) : null}
+          {recents.map((stop, i) => (
+            <Pressable
+              key={`recent-${stop.id || stop.name}-${i}`}
+              style={styles.result}
+              onPress={() => {
+                onChange(stop);
+                setOpen(false);
+              }}
+            >
+              <View style={styles.inline}>
+                <Icon name="clock" size={15} color={colors.muted} />
+                <Text style={[styles.resultName, { flex: 1 }]} numberOfLines={1}>{stop.name}</Text>
+                <Text style={styles.muted}>Đã tìm</Text>
+              </View>
+            </Pressable>
+          ))}
           {results.map((stop, i) => (
             <Pressable
               key={`${stop.id || stop.name}-${i}`}
@@ -101,6 +132,11 @@ export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
   const pending = useRef(null); // link /plan đang chờ vị trí của tôi
+  const [history, setHistory] = useState([]);
+
+  useEffect(() => {
+    loadPlanHistory().then(setHistory);
+  }, []);
 
   const point = (place) => (place?.here ? userPos : place);
 
@@ -142,6 +178,7 @@ export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals
         30000
       );
       setResult(data);
+      savePlanTrip(fromPlace, toPlace).then(setHistory); // điểm đi "vị trí của tôi" lưu là null
     } catch (e) {
       setError(e.message || "Không tìm được đường.");
     } finally {
@@ -164,12 +201,12 @@ export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals
   return (
     <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
       <View style={styles.card}>
-        <PlacePicker label="Đi từ" value={from} onChange={(v) => { setFrom(v); setResult(null); }} allowHere ready={ready} />
+        <PlacePicker label="Đi từ" value={from} onChange={(v) => { setFrom(v); setResult(null); }} allowHere ready={ready} recent={recentPlaces(history)} />
         <Pressable onPress={swap} style={[styles.swap, styles.inline]} accessibilityLabel="Đổi chiều">
           <Icon name="swap" size={16} color="#1d4ed8" />
           <Text style={styles.swapText}>Đổi chiều</Text>
         </Pressable>
-        <PlacePicker label="Đến" value={to} onChange={(v) => { setTo(v); setResult(null); }} allowHere={false} ready={ready} />
+        <PlacePicker label="Đến" value={to} onChange={(v) => { setTo(v); setResult(null); }} allowHere={false} ready={ready} recent={recentPlaces(history)} />
         <Pressable style={[styles.primary, styles.inline, { justifyContent: "center" }]} onPress={search} disabled={loading}>
           <Icon name="arrow" size={18} color="#fff" />
           <Text style={styles.primaryText}>{loading ? "Đang tìm…" : "Tìm đường"}</Text>
@@ -225,7 +262,7 @@ export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals
                   <Text style={[styles.legTitle, { flex: 1 }]}>
                     {leg.mode === "metro"
                       ? `Tàu điện ${leg.route} · ${leg.stops} ga · ~${leg.minutes} phút`
-                      : `Tuyến ${leg.route} · ${leg.stops} trạm · ~${leg.minutes} phút`}
+                      : `Tuyến ${leg.route} · ${leg.stops} trạm · ~${leg.minutes} phút${leg.liveRide ? "" : leg.liveSpeed ? ` (xe đang chạy ~${leg.liveSpeed} km/h)` : ""}`}
                   </Text>
                 </View>
                 <Text style={styles.legLine}>Lên: {leg.from.name}</Text>
@@ -259,6 +296,35 @@ export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals
             ? "Xuất phát ngay: đã cộng thời gian chờ theo xe thật đang chạy. Chặng chưa thấy xe thì ước tính (chờ ~5 phút, đổi tuyến ~8 phút)."
             : "Thời gian là ước tính (xe ~15 km/h, chờ xe ~5 phút, đổi tuyến ~8 phút)."}
         </Text>
+      ) : null}
+
+      {history.length > 0 && !loading ? (
+        <View style={styles.history}>
+          <View style={styles.historyHead}>
+            <Text style={styles.historyTitle}>ĐÃ TÌM GẦN ĐÂY</Text>
+            <Pressable onPress={() => clearPlanHistory().then(setHistory)} hitSlop={8}>
+              <Text style={styles.swapText}>Xóa</Text>
+            </Pressable>
+          </View>
+          {history.map((trip, i) => (
+            <Pressable
+              key={`${trip.at}-${i}`}
+              style={[styles.trip, styles.inline]}
+              onPress={() => {
+                const nextFrom = trip.from || HERE;
+                setFrom(nextFrom);
+                setTo(trip.to);
+                run(nextFrom, trip.to);
+              }}
+            >
+              <Icon name="clock" size={17} color={colors.muted} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.resultName} numberOfLines={1}>{trip.to.name}</Text>
+                <Text style={styles.muted} numberOfLines={1}>Từ {trip.from ? trip.from.name : "vị trí của tôi"}</Text>
+              </View>
+            </Pressable>
+          ))}
+        </View>
       ) : null}
     </ScrollView>
   );
@@ -299,4 +365,8 @@ const styles = StyleSheet.create({
   smallText: { fontSize: 12, fontWeight: "700", color: colors.ink },
   muted: { fontSize: 12, color: colors.muted },
   hint: { fontSize: 11, color: colors.muted, paddingHorizontal: 4 },
+  history: { gap: 6, marginTop: 4 },
+  historyHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 4 },
+  historyTitle: { fontSize: 12, fontWeight: "700", color: colors.muted, letterSpacing: 0.5 },
+  trip: { backgroundColor: colors.card, borderRadius: 12, borderWidth: 1, borderColor: colors.line, paddingHorizontal: 12, paddingVertical: 10 },
 });

@@ -2617,6 +2617,107 @@ document.querySelector("#plan-swap").addEventListener("click", () => {
   [planFrom.value, planTo.value] = [planTo.value, planFrom.value];
 });
 
+// ---- Các chuyến đã tìm (lưu trên máy) ----
+// Mỗi chuyến: { from: điểm | null (vị trí của tôi), to: điểm, at }. Điểm: { id, name, lat, lng }.
+const PLAN_HISTORY_KEY = "bus-plan-history";
+const PLAN_HISTORY_MAX = 8;
+const planHistoryEl = document.querySelector("#plan-history");
+const planHistoryList = document.querySelector("#plan-history-list");
+
+function planPlace(place) {
+  if (!place || !Number.isFinite(Number(place.lat)) || !Number.isFinite(Number(place.lng))) return null;
+  return { id: place.id || "", name: String(place.name || "").slice(0, 120), lat: Number(place.lat), lng: Number(place.lng) };
+}
+
+const samePlace = (a, b) => (!a && !b) || (a && b && (a.id && b.id ? a.id === b.id : a.name === b.name && Math.abs(a.lat - b.lat) < 1e-5 && Math.abs(a.lng - b.lng) < 1e-5));
+
+function loadPlanHistory() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(PLAN_HISTORY_KEY) || "[]");
+    return Array.isArray(rows) ? rows.filter((row) => planPlace(row?.to)).slice(0, PLAN_HISTORY_MAX) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePlanTrip(from, to) {
+  const trip = { from: planPlace(from), to: planPlace(to), at: Date.now() };
+  if (!trip.to || !trip.to.name) return;
+  if (trip.from && !trip.from.name) trip.from = null;
+  const next = [trip, ...loadPlanHistory().filter((row) => !(samePlace(row.from, trip.from) && samePlace(row.to, trip.to)))].slice(0, PLAN_HISTORY_MAX);
+  try {
+    localStorage.setItem(PLAN_HISTORY_KEY, JSON.stringify(next));
+  } catch {}
+  renderPlanHistory();
+}
+
+function renderPlanHistory() {
+  const trips = loadPlanHistory();
+  planHistoryEl.hidden = !trips.length;
+  planHistoryList.replaceChildren();
+  for (const trip of trips) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "plan-history-trip";
+    const title = document.createElement("strong");
+    title.textContent = trip.to.name;
+    const detail = document.createElement("small");
+    detail.textContent = `Từ ${trip.from ? trip.from.name : "vị trí của tôi"}`;
+    button.append(iconSvg("clock"), title, detail);
+    button.addEventListener("click", () => {
+      plan.from = trip.from;
+      plan.to = trip.to;
+      planFrom.value = trip.from?.name || "";
+      planTo.value = trip.to.name;
+      planForm.requestSubmit();
+    });
+    item.append(button);
+    planHistoryList.append(item);
+  }
+}
+
+// Ô trống được chọn: gợi ý các điểm đã tìm.
+function showRecentPlaces(field) {
+  const input = field === "from" ? planFrom : planTo;
+  if (input.value.trim()) return;
+  const places = [];
+  for (const trip of loadPlanHistory()) {
+    for (const place of [trip.to, trip.from]) {
+      if (place && !places.some((known) => samePlace(known, place))) places.push(place);
+    }
+  }
+  if (!places.length) return;
+  plan.field = field;
+  planSuggest.replaceChildren();
+  for (const place of places.slice(0, 6)) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    const title = document.createElement("strong");
+    title.textContent = place.name;
+    const detail = document.createElement("small");
+    detail.textContent = "Đã tìm";
+    button.append(title, detail);
+    button.addEventListener("click", () => {
+      plan[field] = place;
+      input.value = place.name;
+      planSuggest.hidden = true;
+    });
+    item.append(button);
+    planSuggest.append(item);
+  }
+  planSuggest.hidden = false;
+}
+
+planFrom.addEventListener("focus", () => showRecentPlaces("from"));
+planTo.addEventListener("focus", () => showRecentPlaces("to"));
+document.querySelector("#plan-history-clear").addEventListener("click", () => {
+  localStorage.removeItem(PLAN_HISTORY_KEY);
+  renderPlanHistory();
+});
+renderPlanHistory();
+
 function cleanTowards(name) {
   return String(name || "").replace(/^\([AB]\)\s*/, "").replace(/\s*-\s*Tuyến.*$/, "");
 }
@@ -2647,6 +2748,7 @@ planForm.addEventListener("submit", async (event) => {
       `/api/plan?fromLat=${from.lat}&fromLng=${from.lng}&toLat=${plan.to.lat}&toLng=${plan.to.lng}`
     );
     renderPlan(data);
+    savePlanTrip(plan.from, plan.to); // điểm đi bỏ trống = vị trí của tôi
   } catch (error) {
     planStatus.textContent = error.message;
     planStatus.classList.add("error");
@@ -2656,6 +2758,32 @@ planForm.addEventListener("submit", async (event) => {
 function planClock(ms) {
   const at = new Date(ms);
   return `${at.getHours()}:${String(at.getMinutes()).padStart(2, "0")}`;
+}
+
+// Dòng chờ xe của một chặng. Chặng sau (đổi tuyến) có giờ bạn ra tới trạm; nếu giờ đó dựa trên
+// ước tính (chặng trước chưa theo xe thật) thì không khẳng định "không kịp".
+function planWaitText(leg, at) {
+  const wait = leg.wait;
+  const clock = (seconds) => planClock(at + seconds * 1000);
+  const guess = Boolean(wait.reachGuess);
+  const reach = wait.reachIn != null ? `Bạn tới trạm ~${clock(wait.reachIn)}${guess ? " (ước tính)" : ""} · ` : "";
+  // Lỡ xe trước chỉ trong vài phút mà giờ tới lại là ước tính: chưa chắc đã lỡ.
+  const close = guess && wait.missedIn != null && wait.reachIn != null && wait.reachIn - wait.missedIn < 300;
+  if (wait.schedule) return `${reach}Theo lịch chạy (chưa có vị trí tàu thật) · tính ~${wait.minutes} phút vào ga và chờ tàu`;
+  if (wait.live) {
+    const bus = wait.plate ? formatPlate(wait.plate) : leg.route;
+    const minutes = wait.minutes < 1 ? "dưới 1" : `~${wait.minutes}`;
+    const missed = wait.missedIn == null ? "" : close
+      ? ` (xe trước tới ~${clock(wait.missedIn)}, tới sớm thì có thể kịp)`
+      : ` (xe trước tới ~${clock(wait.missedIn)}, không kịp)`;
+    return `${reach}Xe ${bus} tới trạm ~${clock(wait.busIn)} · chờ ${minutes} phút${missed}`;
+  }
+  if (wait.missedIn != null) {
+    return close
+      ? `${reach}Xe gần nhất tới trạm ~${clock(wait.missedIn)}, có thể không kịp · nếu lỡ, tính chờ chuyến sau ~${wait.minutes} phút`
+      : `${reach}Xe gần nhất tới trạm ~${clock(wait.missedIn)}, ra không kịp · tính chờ chuyến sau ~${wait.minutes} phút`;
+  }
+  return `${reach}${wait.reachIn != null ? "Chưa thấy xe tới quanh lúc đó" : "Chưa thấy xe đang tới"} · tính chờ ~${wait.minutes} phút`;
 }
 
 function renderPlan(data) {
@@ -2702,20 +2830,14 @@ function renderPlan(data) {
         const title = document.createElement("strong");
         title.textContent = metro
           ? `Tàu điện ${leg.route} · ${leg.stops} ga · ~${leg.minutes} phút`
-          : `Tuyến ${leg.route} · ${leg.stops} trạm · ~${leg.minutes} phút`;
+          : `Tuyến ${leg.route} · ${leg.stops} trạm · ~${leg.minutes} phút${leg.liveRide ? "" : leg.liveSpeed ? ` (xe đang chạy ~${leg.liveSpeed} km/h)` : ""}`;
         const lines = document.createElement("small");
         lines.textContent = `Lên: ${leg.from.name} → Xuống: ${leg.to.name} · hướng ${cleanTowards(leg.towards)}`;
         let wait = null;
         if (leg.wait) {
           wait = document.createElement("small");
           wait.className = `plan-wait${leg.wait.live ? " live" : ""}`;
-          wait.textContent = leg.wait.schedule
-            ? `Theo lịch chạy (chưa có vị trí tàu thật) · tính ~${leg.wait.minutes} phút vào ga và chờ tàu`
-            : leg.wait.live
-              ? `Xe ${leg.wait.plate ? formatPlate(leg.wait.plate) : leg.route} tới trạm ~${planClock((data.at || Date.now()) + leg.wait.busIn * 1000)} · chờ ${leg.wait.minutes < 1 ? "dưới 1" : `~${leg.wait.minutes}`} phút${leg.wait.missedIn != null ? ` (xe trước tới ~${planClock((data.at || Date.now()) + leg.wait.missedIn * 1000)}, không kịp)` : ""}`
-              : leg.wait.missedIn != null
-                ? `Xe gần nhất tới trạm ~${planClock((data.at || Date.now()) + leg.wait.missedIn * 1000)}, ra không kịp · tính chờ chuyến sau ~${leg.wait.minutes} phút`
-                : `Chưa thấy xe đang tới · tính chờ ~${leg.wait.minutes} phút`;
+          wait.textContent = planWaitText(leg, data.at || Date.now());
         }
         if (metro) {
           step.append(title, lines, ...(wait ? [wait] : []));

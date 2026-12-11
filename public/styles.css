@@ -696,6 +696,72 @@ button {
   margin-top: 12px;
 }
 
+/* Các chuyến đã tìm (dưới kết quả, hoặc ngay dưới ô nhập khi chưa tìm). */
+.plan-history {
+  margin-top: 16px;
+}
+
+.plan-history[hidden] {
+  display: none;
+}
+
+.plan-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.plan-history-head h2 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.plan-history ul {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan-history-trip {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  column-gap: 10px;
+  align-items: center;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.plan-history-trip:hover {
+  background: #fff8e8;
+}
+
+.plan-history-trip .icon {
+  grid-row: span 2;
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+
+.plan-history-trip small {
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .plan-option {
   padding: 12px;
   border: 1px solid var(--line);
