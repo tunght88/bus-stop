@@ -65,14 +65,15 @@ body {
 .get-app {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  margin: -10px 0 20px;
-  padding: 9px 16px;
+  gap: 6px;
+  flex: none;
+  padding: 7px 14px;
   border-radius: 999px;
   background: var(--ink);
   color: #fff;
   font-weight: 700;
-  font-size: 14px;
+  font-size: 13px;
+  white-space: nowrap;
   text-decoration: none;
 }
 
@@ -94,14 +95,22 @@ body {
   position: relative;
 }
 
-.account {
+/* Góc phải đầu trang: nút tải app cạnh thông tin đăng nhập. */
+.mast-tools {
   position: absolute;
   top: 0;
   right: 0;
   display: flex;
   align-items: center;
+  gap: 10px;
+  max-width: 70%;
+}
+
+.account {
+  display: flex;
+  align-items: center;
   gap: 8px;
-  max-width: 60%;
+  min-width: 0;
 }
 
 .account[hidden],
@@ -1384,8 +1393,18 @@ button {
     display: none;
   }
 
-  .account-user span {
+  .account-user span,
+  .get-app span,
+  .get-app small {
     display: none;
+  }
+
+  /* Màn hẹp: chỉ còn biểu tượng tải, tròn như nút đăng xuất. */
+  .get-app {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    justify-content: center;
   }
 
   .menu {

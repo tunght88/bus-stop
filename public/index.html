@@ -34,12 +34,19 @@
     </svg>
     <main class="wrap">
       <header class="mast">
-        <div class="account" id="account" hidden>
-          <div id="g-signin" class="g-signin"></div>
-          <div id="account-user" class="account-user" hidden>
-            <img id="account-avatar" alt="" referrerpolicy="no-referrer" />
-            <span id="account-name"></span>
-            <button id="logout" type="button" aria-label="Đăng xuất" title="Đăng xuất"><svg class="icon" aria-hidden="true"><use href="#i-logout" /></svg></button>
+        <div class="mast-tools">
+          <a id="get-app" class="get-app" href="/app" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-download" /></svg>
+            <span>Tải app Android</span>
+            <small id="get-app-meta"></small>
+          </a>
+          <div class="account" id="account" hidden>
+            <div id="g-signin" class="g-signin"></div>
+            <div id="account-user" class="account-user" hidden>
+              <img id="account-avatar" alt="" referrerpolicy="no-referrer" />
+              <span id="account-name"></span>
+              <button id="logout" type="button" aria-label="Đăng xuất" title="Đăng xuất"><svg class="icon" aria-hidden="true"><use href="#i-logout" /></svg></button>
+            </div>
           </div>
         </div>
         <p class="eyebrow">Hanoi Bus Race</p>
@@ -47,11 +54,6 @@
         <p class="lede">
           Khoảng cách và thời gian còn lại lấy từ GPS xe buýt, làm mới theo chu kỳ.
         </p>
-        <a id="get-app" class="get-app" href="/app" hidden>
-          <svg class="icon" aria-hidden="true"><use href="#i-download" /></svg>
-          <span>Tải app Android</span>
-          <small id="get-app-meta"></small>
-        </a>
       </header>
 
       <nav class="menu" aria-label="Chức năng">

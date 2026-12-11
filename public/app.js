@@ -2902,6 +2902,7 @@ async function showAppDownload() {
     document.querySelector("#get-app-meta").textContent = meta;
     const link = document.querySelector("#get-app");
     link.title = "Tải file APK rồi mở để cài. Android có thể hỏi cho phép cài app ngoài Play Store.";
+    link.setAttribute("aria-label", `Tải app Android${meta ? `, ${meta}` : ""}`);
     link.hidden = false;
   } catch {
     // Chưa có bản để tải: giữ nút ẩn.
