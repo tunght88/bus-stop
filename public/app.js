@@ -2894,7 +2894,22 @@ async function boot() {
   pickNearestStop();
 }
 
+// ---- Nút tải app Android: chỉ hiện khi đã có bản APK trên GitHub Releases ----
+async function showAppDownload() {
+  try {
+    const app = await getJson("/api/app");
+    const meta = [app.version && `bản ${app.version}`, app.size && `${Math.round(app.size / 1048576)} MB`].filter(Boolean).join(" · ");
+    document.querySelector("#get-app-meta").textContent = meta;
+    const link = document.querySelector("#get-app");
+    link.title = "Tải file APK rồi mở để cài. Android có thể hỏi cho phép cài app ngoài Play Store.";
+    link.hidden = false;
+  } catch {
+    // Chưa có bản để tải: giữ nút ẩn.
+  }
+}
+
 refreshCommutes();
+showAppDownload();
 
 boot();
 initAccount();

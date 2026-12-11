@@ -61,6 +61,35 @@ body {
   max-width: 46ch;
 }
 
+/* Nút tải app Android (chỉ hiện khi đã có bản trên GitHub Releases). */
+.get-app {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: -10px 0 20px;
+  padding: 9px 16px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #fff;
+  font-weight: 700;
+  font-size: 14px;
+  text-decoration: none;
+}
+
+.get-app[hidden] {
+  display: none;
+}
+
+.get-app .icon {
+  width: 18px;
+  height: 18px;
+}
+
+.get-app small {
+  font-weight: 600;
+  opacity: 0.75;
+}
+
 .mast {
   position: relative;
 }

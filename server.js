@@ -1080,6 +1080,13 @@ async function handleApi(req, res, reqUrl) {
       return;
     }
 
+    if (reqUrl.pathname === "/api/app") {
+      const app = await latestApp();
+      if (!app) sendJson(res, 404, { error: "Chưa có bản app để tải." });
+      else sendJson(res, 200, app, "public, max-age=300");
+      return;
+    }
+
     // Một điểm theo mã timbus (cho link /stop/36).
     if (reqUrl.pathname === "/api/stop") {
       const id = String(reqUrl.searchParams.get("id") || "");
@@ -1143,6 +1150,70 @@ async function handleApi(req, res, reqUrl) {
       error: error.message || "Không kết nối được timbus.vn.",
     });
   }
+}
+
+// ---- Tải app Android ----
+// APK không để trong repo (mỗi bản ~54 MB): đính kèm vào GitHub Release, server hỏi bản mới nhất
+// (giữ 10 phút) để trang web hiện nút "Tải app" đúng phiên bản. /app chuyển thẳng tới file APK.
+const APP_REPO = process.env.APP_REPO || "tunght88/bus-stop";
+const APP_CACHE_MS = 10 * 60 * 1000;
+const appRelease = { at: 0, data: null, pending: null };
+
+function githubJson(pathname) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      {
+        hostname: "api.github.com",
+        path: pathname,
+        headers: { Accept: "application/vnd.github+json", "User-Agent": "hanoi-bus-race-server" },
+        timeout: 10000,
+      },
+      (res) => {
+        readBody(res)
+          .then((text) => {
+            if (res.statusCode === 404) return resolve(null); // chưa có release nào
+            if (res.statusCode !== 200) return reject(new Error(`GitHub trả lỗi ${res.statusCode}.`));
+            resolve(JSON.parse(text));
+          })
+          .catch(reject);
+      }
+    );
+    req.on("timeout", () => req.destroy(new Error("Hết thời gian chờ GitHub.")));
+    req.on("error", reject);
+  });
+}
+
+async function latestApp() {
+  if (appRelease.at && Date.now() - appRelease.at < APP_CACHE_MS) return appRelease.data;
+  if (!appRelease.pending) {
+    appRelease.pending = githubJson(`/repos/${APP_REPO}/releases/latest`)
+      .then((release) => {
+        // Bỏ bản cho máy ảo (-emulator.apk), lấy bản cho điện thoại.
+        const asset = (release?.assets || []).find((item) => /\.apk$/i.test(item.name) && !/emulator/i.test(item.name));
+        appRelease.data = asset
+          ? {
+              version: String(release.tag_name || "").replace(/^v/i, ""),
+              name: asset.name,
+              size: asset.size,
+              url: asset.browser_download_url,
+              page: release.html_url,
+              publishedAt: release.published_at,
+            }
+          : null;
+        appRelease.at = Date.now();
+        return appRelease.data;
+      })
+      .catch((error) => {
+        // Lỗi mạng: thử lại sau 1 phút, trong lúc đó giữ bản đã biết (nếu có).
+        appRelease.at = Date.now() - APP_CACHE_MS + 60 * 1000;
+        console.log(`Không hỏi được bản app mới nhất: ${error.message}`);
+        return appRelease.data || null;
+      })
+      .finally(() => {
+        appRelease.pending = null;
+      });
+  }
+  return appRelease.pending;
 }
 
 // ---- Link vào thẳng một chức năng (deep link) ----
@@ -1211,6 +1282,14 @@ const server = http.createServer((req, res) => {
   if (req.method !== "GET" && req.method !== "HEAD") {
     res.writeHead(405);
     res.end();
+    return;
+  }
+  // Link ngắn tải app: /app → file APK bản mới nhất (chưa có thì tới trang Releases).
+  if (reqUrl.pathname === "/app" || reqUrl.pathname === "/app/") {
+    latestApp().then((app) => {
+      res.writeHead(302, { Location: app?.url || `https://github.com/${APP_REPO}/releases`, "Cache-Control": "no-store" });
+      res.end();
+    });
     return;
   }
   serveStatic(res, reqUrl);
