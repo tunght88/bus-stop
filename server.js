@@ -1510,6 +1510,7 @@ function serveStatic(res, reqUrl) {
 const server = http.createServer((req, res) => {
   const reqUrl = new URL(req.url, `http://127.0.0.1:${PORT}`);
   if (reqUrl.pathname.startsWith("/api/")) {
+    if (reqUrl.pathname !== "/api/stats/visits") visits.track(req, "api");
     if (reqUrl.pathname === "/api/me" || reqUrl.pathname.startsWith("/api/me/") || reqUrl.pathname.startsWith("/api/auth/")) {
       handleAuth(req, res, reqUrl).then((handled) => {
         if (!handled) sendJson(res, 404, { error: "Không có API này." });
@@ -1520,7 +1521,6 @@ const server = http.createServer((req, res) => {
       sendJson(res, 405, { error: "Chỉ hỗ trợ GET." });
       return;
     }
-    if (reqUrl.pathname !== "/api/stats/visits") visits.track(req, "api");
     handleApi(req, res, reqUrl);
     return;
   }
