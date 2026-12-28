@@ -2216,28 +2216,17 @@ async function loadVinbus(code) {
   pathStatus.textContent = "";
   pathStatus.classList.remove("error");
   loadVinbusDepot(query);
+  const live = stopParams(state.stop);
+  live.delete("stationId");
+  live.set("code", query);
+  // Gọi cả hai cùng lúc, nhưng vẽ đường đi ngay khi có, KHÔNG chờ xe GPS. Tuyến xe thường
+  // (vd 35A) không được VinBus theo dõi GPS nên request xe có thể lâu (7s+) rồi trả rỗng;
+  // chờ nó xong mới vẽ khiến tuyến trông như không tải được.
+  const movingJob = getJson(`/api/vinbus/vehicles?${live.toString()}`);
+  movingJob.catch(() => {}); // tránh unhandledrejection nếu đường đi lỗi/đổi tuyến trước
+  let info;
   try {
-    const live = stopParams(state.stop);
-    live.delete("stationId");
-    live.set("code", query);
-    const [info, moving] = await Promise.all([
-      getStatic(`/api/vinbus/route?code=${encodeURIComponent(query)}`),
-      getJson(`/api/vinbus/vehicles?${live.toString()}`),
-    ]);
-    if (state.vinbusCode !== query) return;
-    const route = { ...info, vehicles: moving.vehicles || [], traffic: moving.traffic || null };
-    state.vinbus = route;
-    let chosen = route.directions[0];
-    let chosenMeters = Infinity;
-    for (const direction of route.directions) {
-      const hit = nearestStop(direction.stops);
-      if (hit.index >= 0 && hit.meters < chosenMeters) {
-        chosen = direction;
-        chosenMeters = hit.meters;
-      }
-    }
-    state.vinbusDirection = chosen ? chosen.id : 0;
-    renderVinbus();
+    info = await getStatic(`/api/vinbus/route?code=${encodeURIComponent(query)}`);
   } catch (error) {
     if (state.vinbusCode !== query) return;
     state.vinbus = null;
@@ -2246,6 +2235,31 @@ async function loadVinbus(code) {
     pathStatus.classList.add("error");
     pathBuses.innerHTML = "";
     appendDepotBlock(pathBuses, true);
+    return;
+  }
+  if (state.vinbusCode !== query) return;
+  const route = { ...info, vehicles: [], traffic: null };
+  state.vinbus = route;
+  let chosen = route.directions[0];
+  let chosenMeters = Infinity;
+  for (const direction of route.directions) {
+    const hit = nearestStop(direction.stops);
+    if (hit.index >= 0 && hit.meters < chosenMeters) {
+      chosen = direction;
+      chosenMeters = hit.meters;
+    }
+  }
+  state.vinbusDirection = chosen ? chosen.id : 0;
+  renderVinbus();
+  // Xe GPS tới sau thì bổ sung, không chặn việc hiện đường đi.
+  try {
+    const moving = await movingJob;
+    if (state.vinbusCode !== query || state.vinbus !== route) return;
+    route.vehicles = moving.vehicles || [];
+    route.traffic = moving.traffic || null;
+    renderVinbus();
+  } catch {
+    // Không lấy được xe GPS: giữ nguyên đường đi đã hiện.
   }
 }
 
@@ -2888,6 +2902,7 @@ const planMapState = {
   option: null,
   at: 0,
   buses: new Map(), // chỉ số chặng → xe đang tới trạm lên (gần nhất trước)
+  plates: new Map(), // chỉ số chặng → mọi biển số đang tới trạm lên
   busTimer: null,
   busTicket: 0,
 };
@@ -3045,6 +3060,7 @@ async function loadPlanBuses() {
           getJson(`/api/map?${mapParams.toString()}`).catch(() => ({ buses: [] })),
         ]);
         const where = new Map();
+        const seen = new Set(); // mọi biển số tuyến này đang tới trạm (kể cả ngoài 3 xe hiện)
         for (const bus of map.buses || []) {
           if (Number.isFinite(Number(bus.lat)) && Number.isFinite(Number(bus.lng))) where.set(plateKey(bus.plate), bus);
         }
@@ -3053,6 +3069,7 @@ async function loadPlanBuses() {
           const key = plateKey(row.BienKiemSoat);
           const seconds = Number(row.TimeRemained);
           if (!key || String(row.Fleet || "").toUpperCase() !== route || !Number.isFinite(seconds)) continue;
+          seen.add(key);
           if (soonest.has(key) && soonest.get(key).seconds <= seconds) continue;
           const spot = where.get(key);
           soonest.set(key, {
@@ -3067,15 +3084,17 @@ async function loadPlanBuses() {
           });
         }
         const buses = [...soonest.values()].sort((a, b) => a.seconds - b.seconds);
-        return [index, buses.slice(0, PLAN_BUS_MAX)];
+        return [index, buses.slice(0, PLAN_BUS_MAX), seen];
       } catch {
-        return [index, planMapState.buses.get(index) || null]; // lỗi: giữ xe lần trước
+        // lỗi: giữ xe lần trước
+        return [index, planMapState.buses.get(index) || null, planMapState.plates.get(index) || null];
       }
     })
   );
   if (ticket !== planMapState.busTicket || planMapView.hidden) return;
   const first = !planMapState.buses.size;
-  planMapState.buses = new Map(results);
+  planMapState.buses = new Map(results.map(([index, buses]) => [index, buses]));
+  planMapState.plates = new Map(results.filter(([, , seen]) => seen).map(([index, , seen]) => [index, seen]));
   drawPlanBuses();
   renderPlanMapSteps(planMapState.option);
   if (first) fitPlanMap();
@@ -3135,6 +3154,16 @@ function planLiveText(index) {
   return `Lúc này xe đang tới trạm lên: ${buses.map((bus) => planBusText(bus) || formatPlate(bus.plate)).join(", ")}`;
 }
 
+// Giờ chờ tính lúc tìm đường; mở bản đồ muộn thì xe đã tính có thể đã qua trạm. Xe đó không còn
+// trong danh sách đang tới mà giờ tới dự kiến đã (gần) tới → báo để tìm lại.
+function planBusGone(leg, index) {
+  const wait = leg.wait;
+  const seen = planMapState.plates.get(index);
+  if (!wait?.live || !wait.plate || !seen || seen.has(plateKey(wait.plate))) return "";
+  if (planMapState.at + wait.busIn * 1000 > Date.now() + 2 * 60 * 1000) return "";
+  return `Xe ${formatPlate(wait.plate)} không còn trong danh sách xe đang tới, có lẽ đã qua trạm. Quay lại và tìm lại để tính theo xe hiện tại.`;
+}
+
 function renderPlanMapSteps(option) {
   planMapSteps.replaceChildren();
   const add = (index, icon, color, text, enabled, notes = []) => {
@@ -3175,7 +3204,9 @@ function renderPlanMapSteps(option) {
     const metro = leg.mode === "metro";
     const notes = [];
     // Thời gian chờ lúc tìm đường, rồi xe đang tới (cập nhật theo chu kỳ).
-    if (leg.wait) notes.push({ text: planWaitText(leg, planMapState.at), className: leg.wait.live ? "live" : "" });
+    const gone = planBusGone(leg, index);
+    if (leg.wait) notes.push({ text: planWaitText(leg, planMapState.at), className: gone ? "gone" : leg.wait.live ? "live" : "" });
+    if (gone) notes.push({ text: gone, className: "warn" });
     if (!metro && planValid(leg.from)) notes.push({ text: planLiveText(index), className: "buses-now" });
     add(
       index,
@@ -3192,6 +3223,7 @@ function openPlanMap(option, start, end, at) {
   planMapState.option = option;
   planMapState.at = at || Date.now();
   planMapState.buses = new Map();
+  planMapState.plates = new Map();
   planMapState.scrollY = window.scrollY;
   planMapState.parts = planPieces(option, start, end);
   planMapState.all = planMapState.parts.flatMap((part) => part.points);
