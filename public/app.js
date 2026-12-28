@@ -80,6 +80,9 @@ const state = {
   busStopKey: "",
   routeLines: new Map(),
   routeLayer: null,
+  fleetRouteLayer: null, // đường tuyến dự phòng khi chọn 1 tuyến mà chưa có xe GPS
+  fleetRouteDrawn: "",   // mã tuyến đang vẽ dự phòng ("" = chưa vẽ)
+  fleetRoutePending: "", // mã tuyến đang tải dự phòng
   mapHidden: new Set(),
   mapFleet: "",
   mapData: null,
@@ -1000,6 +1003,7 @@ function ensureMap() {
   state.map = L.map("map", { zoomControl: true, preferCanvas: true }).setView([21.0278, 105.8342], 12);
   addBaseTiles(state.map);
   state.routeLayer = L.layerGroup().addTo(state.map);
+  state.fleetRouteLayer = L.layerGroup().addTo(state.map);
   state.trafficLayer = L.layerGroup().addTo(state.map);
   state.stopsLayer = L.layerGroup().addTo(state.map);
   state.mapMarkers = L.layerGroup().addTo(state.map);
@@ -1185,6 +1189,9 @@ function resetMapBuses() {
   state.busMarkers = new Map();
   state.stopMarker = null;
   if (state.routeLayer) state.routeLayer.clearLayers();
+  if (state.fleetRouteLayer) state.fleetRouteLayer.clearLayers();
+  state.fleetRouteDrawn = "";
+  state.fleetRoutePending = "";
   if (state.mapMarkers) state.mapMarkers.clearLayers();
   clearTraffic();
 }
@@ -1457,6 +1464,11 @@ function renderMap(data) {
   const shownBuses = buses.filter((bus) => fleetShown(bus.fleet));
   const shownRoutes = routes.filter((route) => fleetShown(route.fleet));
   drawRouteLines(shownRoutes);
+  // Chọn 1 tuyến mà chưa có xe GPS (nên không có đường tuyến live): vẽ lộ trình dự phòng
+  // từ /api/vinbus/route để tuyến như 35A vẫn hiện đường trên bản đồ.
+  const fleetHasLive =
+    state.mapFleet && shownRoutes.some((route) => String(route.fleet || "").toUpperCase() === state.mapFleet);
+  syncFleetRoute(state.mapFleet && !fleetHasLive ? state.mapFleet : "");
   const traffic = state.mapFleet && data.mapFleet === state.mapFleet ? data.traffic : null;
   if (traffic) drawTraffic(traffic);
   else clearTraffic();
@@ -1547,6 +1559,58 @@ function drawRouteLines(routes) {
       )
       .addTo(state.routeLayer);
   }
+}
+
+function clearFleetRoute() {
+  if (state.fleetRouteLayer) state.fleetRouteLayer.clearLayers();
+  state.fleetRouteDrawn = "";
+}
+
+// Tải và vẽ lộ trình một tuyến (dự phòng khi bản đồ live chưa có đường của tuyến đó).
+function syncFleetRoute(code) {
+  const want = String(code || "").toUpperCase();
+  if (!want) {
+    if (state.fleetRouteDrawn) clearFleetRoute();
+    state.fleetRoutePending = "";
+    return;
+  }
+  if (state.fleetRouteDrawn === want || state.fleetRoutePending === want) return;
+  clearFleetRoute();
+  state.fleetRoutePending = want;
+  getStatic(`/api/vinbus/route?code=${encodeURIComponent(want)}`)
+    .then((info) => {
+      if (state.fleetRoutePending !== want || state.mapFleet !== want || state.view !== "map") return;
+      drawFleetRoute(want, info);
+    })
+    .catch(() => {})
+    .finally(() => {
+      if (state.fleetRoutePending === want) state.fleetRoutePending = "";
+    });
+}
+
+function drawFleetRoute(code, info) {
+  const directions = (info && info.directions) || [];
+  if (!directions.length) return;
+  let chosen = directions[0];
+  let chosenMeters = Infinity;
+  for (const direction of directions) {
+    const hit = nearestStop(direction.stops);
+    if (hit.index >= 0 && hit.meters < chosenMeters) {
+      chosen = direction;
+      chosenMeters = hit.meters;
+    }
+  }
+  const points = (chosen.stops || [])
+    .filter((stop) => Number.isFinite(Number(stop.lat)) && Number.isFinite(Number(stop.lng)))
+    .map((stop) => [Number(stop.lat), Number(stop.lng)]);
+  if (points.length < 2) return;
+  state.fleetRouteLayer.clearLayers();
+  const paint = directionPaint(chosen.id);
+  // Nét đứt, nhạt hơn để phân biệt với đường tuyến đang có xe chạy.
+  L.polyline(points, { color: paint.line, weight: 2, opacity: 0.7, dashArray: "6 6" })
+    .bindTooltip(`${code} · ${info.name || paint.label}`, { sticky: true })
+    .addTo(state.fleetRouteLayer);
+  state.fleetRouteDrawn = code;
 }
 
 function drawStopMarker(lat, lng) {
