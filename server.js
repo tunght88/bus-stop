@@ -85,7 +85,7 @@ function getProxy() {
   return cachedProxy;
 }
 
-function timbusPost(pathname, formBody) {
+function timbusPost(pathname, formBody, timeoutMs = 20000) {
   const body = Buffer.from(formBody, "utf8");
   const proxy = getProxy();
   const headers = {
@@ -107,7 +107,7 @@ function timbusPost(pathname, formBody) {
         method: "POST",
         path: `http://${TIMBUS}${pathname}`,
         headers,
-        timeout: 20000,
+        timeout: timeoutMs,
       }
     : {
         hostname: TIMBUS,
@@ -115,7 +115,7 @@ function timbusPost(pathname, formBody) {
         method: "POST",
         path: pathname,
         headers,
-        timeout: 20000,
+        timeout: timeoutMs,
       };
 
   return new Promise((resolve, reject) => {
@@ -636,21 +636,38 @@ function timbusSearchDone() {
   else timbusSearchActive -= 1;
 }
 
+// Cầu dao: khi endpoint tìm kiếm/danh mục timbus trả lỗi 500 hoặc treo, ngừng gọi lại trong một phút
+// để /api/arrivals không phải chờ hết timeout cho từng tuyến chưa có xe (danh sách xe sắp tới vẫn trả
+// nhanh, chỉ tạm thiếu phần "xe về bến" cho tuyến timbus). Đọc được JSON một lần là mở lại cầu dao.
+let searchDownUntil = 0;
+const SEARCH_DOWN_MS = 60000;
+
 async function timbusSearchJson(body) {
+  if (Date.now() < searchDownUntil) {
+    throw new Error("Tìm kiếm timbus tạm ngừng sau lỗi gần đây.");
+  }
   await timbusSearchSlot();
   let upstream;
   try {
-    upstream = await timbusPost("/Engine/Business/Search/action.ashx", body);
+    upstream = await timbusPost("/Engine/Business/Search/action.ashx", body, 8000);
+  } catch (error) {
+    searchDownUntil = Date.now() + SEARCH_DOWN_MS; // treo/timeout: coi như đang hỏng
+    throw error;
   } finally {
     timbusSearchDone();
   }
+  let data;
   try {
-    return JSON.parse(upstream.text);
+    data = JSON.parse(upstream.text);
   } catch {
+    // Trả trang lỗi (500) thay vì JSON: bật cầu dao để không hỏi lại dồn dập.
+    if (upstream.status >= 500) searchDownUntil = Date.now() + SEARCH_DOWN_MS;
     // Ghi mã HTTP và đoạn đầu để biết timbus đang chặn, lỗi máy chủ hay trả trang khác.
     const head = String(upstream.text || "").replace(/\s+/g, " ").trim().slice(0, 80);
     throw new Error(`Không đọc được dữ liệu tuyến timbus.vn (HTTP ${upstream.status}: ${head || "rỗng"}).`);
   }
+  searchDownUntil = 0; // timbus đã phản hồi JSON: mở lại cầu dao
+  return data;
 }
 
 function timbusFleet(code) {
