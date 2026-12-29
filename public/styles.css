@@ -840,6 +840,15 @@ button {
   font-weight: 700;
 }
 
+.plan-map-step small.gone {
+  text-decoration: line-through;
+}
+
+.plan-map-step small.warn {
+  color: #a4510b;
+  font-weight: 700;
+}
+
 .leaflet-tooltip.plan-bus-eta {
   padding: 2px 7px;
   border: 0;

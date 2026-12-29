@@ -209,6 +209,7 @@ export default function PlanScreen({ ready, userPos, currentStop, onShowArrivals
         option={mapOption}
         start={result.start}
         end={result.end}
+        at={result.at}
         waitOf={(leg) => waitText(leg, result.at)}
         onClose={closeMap}
       />

@@ -98,10 +98,12 @@ async function busesFor(leg, where = new Map()) {
   const route = String(leg.route).toUpperCase();
   const arrivals = await fetchArrivals(legStop(leg), [route]);
   const soonest = new Map();
+  const seen = new Set(); // mọi biển số tuyến này đang tới trạm (kể cả ngoài các xe hiện)
   for (const row of arrivals?.dt || []) {
     const key = plateKey(row.BienKiemSoat);
     const seconds = Number(row.TimeRemained);
     if (!key || String(row.Fleet || "").toUpperCase() !== route || !Number.isFinite(seconds)) continue;
+    seen.add(key);
     if (soonest.has(key) && soonest.get(key).seconds <= seconds) continue;
     const spot = where.get(key);
     soonest.set(key, {
@@ -113,7 +115,7 @@ async function busesFor(leg, where = new Map()) {
       stale: Boolean(spot?.stale || spot?.approx),
     });
   }
-  return [...soonest.values()].sort((a, b) => a.seconds - b.seconds).slice(0, BUS_MAX);
+  return { list: [...soonest.values()].sort((a, b) => a.seconds - b.seconds).slice(0, BUS_MAX), seen };
 }
 
 function busText(bus) {
@@ -123,6 +125,7 @@ function busText(bus) {
 // Hỏi xe đang tới cho mọi chặng xe buýt, lặp lại khi bản đồ còn mở và app đang ở trước.
 function useLegBuses(option) {
   const [buses, setBuses] = useState(() => new Map()); // chỉ số chặng → xe (null = lỗi)
+  const [plates, setPlates] = useState(() => new Map()); // chỉ số chặng → mọi biển số đang tới
   useEffect(() => {
     const rides = (option.legs || [])
       .map((leg, index) => ({ leg, index }))
@@ -136,9 +139,14 @@ function useLegBuses(option) {
       clearTimeout(timer);
       const spots = rides.map(({ leg }) => positionsFor(leg).catch(() => new Map()));
       const results = await Promise.all(
-        rides.map(({ leg, index }) => busesFor(leg).then((list) => [index, list], () => [index, null]))
+        rides.map(({ leg, index }) => busesFor(leg).then(({ list, seen }) => [index, list, seen], () => [index, null, null]))
       );
       if (!alive) return;
+      setPlates((previous) => {
+        const next = new Map(previous);
+        for (const [index, , seen] of results) if (seen) next.set(index, seen);
+        return next;
+      });
       setBuses((previous) =>
         new Map(
           results.map(([index, list]) => {
@@ -174,7 +182,16 @@ function useLegBuses(option) {
       sub.remove();
     };
   }, [option]);
-  return buses;
+  return { buses, plates };
+}
+
+// Giờ chờ tính lúc tìm đường; mở bản đồ muộn thì xe đã tính có thể đã qua trạm. Xe đó không còn
+// trong danh sách đang tới mà giờ tới dự kiến đã (gần) tới → báo để tìm lại.
+function goneText(leg, seen, at) {
+  const wait = leg.wait;
+  if (!wait?.live || !wait.plate || !seen || !at || seen.has(plateKey(wait.plate))) return "";
+  if (at + wait.busIn * 1000 > Date.now() + 2 * 60 * 1000) return "";
+  return `Xe ${formatPlate(wait.plate)} không còn trong danh sách xe đang tới, có lẽ đã qua trạm. Quay lại và tìm lại để tính theo xe hiện tại.`;
 }
 
 function liveText(buses, index) {
@@ -185,12 +202,12 @@ function liveText(buses, index) {
   return `Lúc này xe đang tới trạm lên: ${list.map((bus) => busText(bus) || formatPlate(bus.plate)).join(", ")}`;
 }
 
-export default function PlanMap({ option, start, end, waitOf, onClose }) {
+export default function PlanMap({ option, start, end, at, waitOf, onClose }) {
   const camera = useRef(null);
   const [active, setActive] = useState(null); // chỉ số chặng đang xem; null = cả lộ trình
   const [ready, setReady] = useState(false);
   const parts = useMemo(() => pieces(option, start, end), [option, start, end]);
-  const buses = useLegBuses(option);
+  const { buses, plates } = useLegBuses(option);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -390,6 +407,7 @@ export default function PlanMap({ option, start, end, waitOf, onClose }) {
           // Chờ xe lúc tìm đường, rồi xe đang tới trạm lên (cập nhật theo chu kỳ).
           const wait = leg.type === "bus" && leg.wait && waitOf ? waitOf(leg) : "";
           const now = leg.type === "bus" && leg.mode !== "metro" && valid(leg.from) ? liveText(buses, i) : "";
+          const gone = leg.type === "bus" ? goneText(leg, plates.get(i), at) : "";
           return (
             <Pressable key={i} disabled={!drawn} onPress={() => setActive(i)} style={[styles.step, active === i && styles.stepOn]}>
               <Icon
@@ -399,7 +417,10 @@ export default function PlanMap({ option, start, end, waitOf, onClose }) {
               />
               <View style={{ flex: 1, gap: 2 }}>
                 <Text style={styles.stepText} numberOfLines={2}>{text}</Text>
-                {wait ? <Text style={leg.wait?.live ? styles.noteLive : styles.note}>{wait}</Text> : null}
+                {wait ? (
+                  <Text style={gone ? [styles.note, styles.noteGone] : leg.wait?.live ? styles.noteLive : styles.note}>{wait}</Text>
+                ) : null}
+                {gone ? <Text style={styles.noteWarn}>{gone}</Text> : null}
                 {now ? <Text style={styles.noteLive}>{now}</Text> : null}
               </View>
             </Pressable>
@@ -482,6 +503,8 @@ const styles = StyleSheet.create({
   stepText: { fontSize: 13, fontWeight: "600", color: colors.ink },
   note: { fontSize: 12, color: colors.muted },
   noteLive: { fontSize: 12, fontWeight: "700", color: colors.green },
+  noteGone: { textDecorationLine: "line-through" },
+  noteWarn: { fontSize: 12, fontWeight: "700", color: "#a4510b" },
   bus: {
     minWidth: 30,
     paddingHorizontal: 5,
