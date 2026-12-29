@@ -39,6 +39,7 @@
       <symbol id="i-train" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="13" rx="3" /><path d="M5 10h14M9 13h.01M15 13h.01M8 19l-2 2M16 19l2 2" /></symbol>
       <symbol id="i-walk" viewBox="0 0 24 24"><circle cx="13" cy="4" r="1.8" /><path d="M10 21l2-6 3 2v4M12 15l-1-5 4 2 3 1M11 10l-3 2-1 4" /></symbol>
       <symbol id="i-bus" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="14" rx="2" /><path d="M4 11h16M7 17v3M17 17v3M8 14h.01M16 14h.01" /></symbol>
+      <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H9l-4 4v-4H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z" /><path d="M7 9h10M7 12h6" /></symbol>
     </svg>
     <main class="wrap">
       <header class="mast">
@@ -71,6 +72,7 @@
         <button type="button" data-view="search"><svg class="icon" aria-hidden="true"><use href="#i-search" /></svg><span>Tìm điểm</span></button>
         <button type="button" data-view="favorites" id="favorites-nav"><svg class="icon" aria-hidden="true"><use href="#i-star" /></svg><span>Yêu thích</span></button>
         <button type="button" data-view="route"><svg class="icon" aria-hidden="true"><use href="#i-route" /></svg><span>Lộ trình</span></button>
+        <button type="button" data-view="messages"><svg class="icon" aria-hidden="true"><use href="#i-chat" /></svg><span>Lời nhắn</span></button>
       </nav>
 
       <section class="panel watch view" id="watch" data-view="arrivals">
@@ -203,6 +205,24 @@
           <div id="path-buses" class="buses"></div>
           <ol id="path-stops" class="path-stops"></ol>
         </div>
+      </section>
+
+      <section class="panel messages-panel view" data-view="messages" hidden>
+        <div class="messages-head">
+          <h2>Lời nhắn cho admin</h2>
+          <p>Góp ý, báo lỗi hay mong muốn của bạn. Lời nhắn hiển thị công khai cho mọi người.</p>
+        </div>
+        <form id="message-form" class="message-form">
+          <input id="message-name" placeholder="Tên của bạn (không bắt buộc)" autocomplete="name" maxlength="60" aria-label="Tên của bạn" />
+          <textarea id="message-body" placeholder="Nhập lời nhắn…" maxlength="1000" rows="3" required aria-label="Nội dung lời nhắn"></textarea>
+          <div class="message-form-foot">
+            <span id="message-count" class="message-count">0/1000</span>
+            <button type="submit"><svg class="icon" aria-hidden="true"><use href="#i-chat" /></svg><span>Gửi</span></button>
+          </div>
+        </form>
+        <p id="message-status" class="status"></p>
+        <p id="messages-empty" class="empty" hidden>Chưa có lời nhắn nào. Hãy là người đầu tiên!</p>
+        <ul id="message-list" class="message-list"></ul>
       </section>
     </main>
     <script src="/vendor/leaflet.js"></script>

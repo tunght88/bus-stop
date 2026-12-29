@@ -33,12 +33,21 @@ CREATE TABLE IF NOT EXISTS app_cache (
   fetched_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (kind, key)
 );
+-- Lời nhắn công khai gửi cho admin: ai cũng gửi được, ai vào web cũng xem được (qua máy chủ).
+CREATE TABLE IF NOT EXISTS app_messages (
+  id BIGSERIAL PRIMARY KEY,
+  name TEXT,
+  body TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS app_messages_created ON app_messages(created_at DESC);
 -- Supabase mở schema public qua REST API: bật RLS, không policy nào,
 -- để chỉ máy chủ (chủ bảng) đọc ghi được.
 ALTER TABLE app_users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app_sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app_user_data ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app_cache ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app_messages ENABLE ROW LEVEL SECURITY;
 `;
 
 let pool = null;

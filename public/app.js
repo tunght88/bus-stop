@@ -33,6 +33,13 @@ const pathDirs = document.querySelector("#path-dirs");
 const pathStatus = document.querySelector("#path-status");
 const pathBuses = document.querySelector("#path-buses");
 const pathStops = document.querySelector("#path-stops");
+const messageForm = document.querySelector("#message-form");
+const messageName = document.querySelector("#message-name");
+const messageBody = document.querySelector("#message-body");
+const messageCount = document.querySelector("#message-count");
+const messageStatus = document.querySelector("#message-status");
+const messagesEmpty = document.querySelector("#messages-empty");
+const messageList = document.querySelector("#message-list");
 
 // Icon từ bộ SVG nhúng trong index.html (#i-<name>).
 function iconSvg(name) {
@@ -934,6 +941,7 @@ function showView(name) {
   }
   if (name === "route" && state.vinbus) renderVinbus();
   if (name === "search" && queryInput.value.trim().length < 2) renderRecent();
+  if (name === "messages") loadMessages();
   if (name === "map") {
     requestAnimationFrame(() => {
       ensureMap();
@@ -2463,6 +2471,94 @@ pathForm.addEventListener("submit", (event) => {
   event.preventDefault();
   loadVinbus(vinbusInput.value);
 });
+
+// ---- Lời nhắn công khai cho admin ----
+let messagesLoading = false;
+
+function setMessageStatus(text) {
+  messageStatus.textContent = text || "";
+}
+
+function formatMessageTime(value) {
+  const then = new Date(value).getTime();
+  if (!Number.isFinite(then)) return "";
+  const minutes = Math.floor((Date.now() - then) / 60000);
+  if (minutes < 1) return "vừa xong";
+  if (minutes < 60) return `${minutes} phút trước`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} giờ trước`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days} ngày trước`;
+  return new Date(then).toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" });
+}
+
+function renderMessages(list) {
+  const rows = Array.isArray(list) ? list : [];
+  messageList.textContent = "";
+  messagesEmpty.hidden = rows.length > 0;
+  for (const row of rows) {
+    const item = document.createElement("li");
+    item.className = "message-item";
+    const head = document.createElement("div");
+    head.className = "message-item-head";
+    const who = document.createElement("strong");
+    who.className = "message-who";
+    who.textContent = (row.name && String(row.name).trim()) || "Ẩn danh";
+    const when = document.createElement("span");
+    when.className = "message-when";
+    when.textContent = formatMessageTime(row.created_at);
+    head.append(who, when);
+    const body = document.createElement("p");
+    body.className = "message-body-text";
+    body.textContent = String(row.body || "");
+    item.append(head, body);
+    messageList.append(item);
+  }
+}
+
+async function loadMessages() {
+  if (messagesLoading) return;
+  messagesLoading = true;
+  if (!messageList.children.length) setMessageStatus("Đang tải lời nhắn…");
+  try {
+    const data = await sendJsonTo("/api/messages", "GET");
+    renderMessages(data.messages);
+    setMessageStatus("");
+  } catch (error) {
+    setMessageStatus(error.message || "Không tải được lời nhắn.");
+  } finally {
+    messagesLoading = false;
+  }
+}
+
+function updateMessageCount() {
+  messageCount.textContent = `${messageBody.value.length}/1000`;
+}
+
+messageBody.addEventListener("input", updateMessageCount);
+messageForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const body = messageBody.value.trim();
+  if (!body) {
+    messageBody.focus();
+    return;
+  }
+  const submit = messageForm.querySelector("button[type=submit]");
+  if (submit) submit.disabled = true;
+  setMessageStatus("Đang gửi…");
+  try {
+    await sendJsonTo("/api/messages", "POST", { name: messageName.value, body });
+    messageBody.value = "";
+    updateMessageCount();
+    await loadMessages();
+    setMessageStatus("Đã gửi lời nhắn, cảm ơn bạn!");
+  } catch (error) {
+    setMessageStatus(error.message || "Không gửi được lời nhắn.");
+  } finally {
+    if (submit) submit.disabled = false;
+  }
+});
+updateMessageCount();
 
 // ---- Vị trí người dùng: điểm gần nhất khi mở trang, thời gian đi bộ, kịp/không kịp ----
 const WALK_M_PER_S = 1.25; // ~75 m/phút

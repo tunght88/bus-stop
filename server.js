@@ -8,6 +8,7 @@ const { execFileSync } = require("child_process");
 const { handleAuth } = require("./auth.js");
 const { stored } = require("./store.js");
 const visits = require("./lib/visits.js");
+const messages = require("./messages.js");
 
 const PORT = Number(process.env.PORT) || 8787;
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -1524,6 +1525,55 @@ function serveStatic(res, reqUrl) {
   });
 }
 
+function messageClientIp(req) {
+  const forwarded = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+  return forwarded || req.socket?.remoteAddress || "";
+}
+
+function readRequestBody(req, max = 8192) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > max) {
+        const error = new Error("Dữ liệu quá lớn.");
+        error.status = 413;
+        reject(error);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"));
+      } catch {
+        const error = new Error("Dữ liệu gửi lên không hợp lệ.");
+        error.status = 400;
+        reject(error);
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+// Lời nhắn công khai: GET lấy danh sách mới nhất, POST gửi lời nhắn mới.
+async function handleMessages(req, res) {
+  if (req.method === "GET") {
+    const list = await messages.listMessages(50);
+    sendJson(res, 200, { messages: list }, "no-store");
+    return;
+  }
+  if (req.method === "POST") {
+    const body = await readRequestBody(req);
+    const row = await messages.addMessage(body, messageClientIp(req));
+    sendJson(res, 200, { message: row });
+    return;
+  }
+  sendJson(res, 405, { error: "Chỉ hỗ trợ GET và POST." });
+}
+
 const server = http.createServer((req, res) => {
   const reqUrl = new URL(req.url, `http://127.0.0.1:${PORT}`);
   if (reqUrl.pathname.startsWith("/api/")) {
@@ -1532,6 +1582,12 @@ const server = http.createServer((req, res) => {
       handleAuth(req, res, reqUrl).then((handled) => {
         if (!handled) sendJson(res, 404, { error: "Không có API này." });
       });
+      return;
+    }
+    if (reqUrl.pathname === "/api/messages") {
+      handleMessages(req, res).catch((error) =>
+        sendJson(res, error.status || 500, { error: error.message || "Lỗi máy chủ." })
+      );
       return;
     }
     if (req.method !== "GET") {
