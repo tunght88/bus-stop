@@ -1007,6 +1007,30 @@ function ensureMap() {
   state.trafficLayer = L.layerGroup().addTo(state.map);
   state.stopsLayer = L.layerGroup().addTo(state.map);
   state.mapMarkers = L.layerGroup().addTo(state.map);
+  state.meLayer = L.layerGroup().addTo(state.map);
+  // Nút "vị trí của tôi" (dưới nút zoom).
+  const Locate = L.Control.extend({
+    options: { position: "topleft" },
+    onAdd() {
+      const button = L.DomUtil.create("button", "map-locate");
+      button.type = "button";
+      button.title = "Vị trí của tôi";
+      button.setAttribute("aria-label", "Vị trí của tôi");
+      button.innerHTML =
+        '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">' +
+        '<circle cx="12" cy="12" r="3" fill="currentColor"/>' +
+        '<circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="2"/>' +
+        '<path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+        "</svg>";
+      L.DomEvent.disableClickPropagation(button);
+      L.DomEvent.on(button, "click", (event) => {
+        L.DomEvent.stop(event);
+        locateMe();
+      });
+      return button;
+    },
+  });
+  state.map.addControl(new Locate());
   state.map.on("moveend", scheduleAreaStops);
   return state.map;
 }
@@ -1457,6 +1481,7 @@ function lineForBus(routes, bus) {
 function renderMap(data) {
   const map = ensureMap();
   state.mapData = data;
+  drawMyLocation();
   mapTitle.textContent = state.stop?.name || "Bản đồ";
   const buses = mergeBusPositions(data);
   const routes = mergeRouteLines(data);
@@ -1679,6 +1704,40 @@ function busIcon(look) {
     iconSize: [look.boxW, look.boxH],
     iconAnchor: [look.boxW / 2, look.boxH / 2],
   });
+}
+
+// Chấm "vị trí của tôi" trên bản đồ (từ định vị trình duyệt), cập nhật khi vị trí đổi.
+function drawMyLocation(center = false) {
+  if (!state.map || !state.meLayer) return;
+  const pos = state.userPos;
+  if (!pos || !Number.isFinite(Number(pos.lat)) || !Number.isFinite(Number(pos.lng))) return;
+  const latLng = [Number(pos.lat), Number(pos.lng)];
+  if (!state.meMarker) {
+    state.meMarker = L.marker(latLng, {
+      icon: L.divIcon({ className: "me-marker", html: '<span class="me-dot"></span>', iconSize: [20, 20], iconAnchor: [10, 10] }),
+      zIndexOffset: 1200,
+      keyboard: false,
+    }).bindPopup("Vị trí của bạn");
+    state.meMarker.addTo(state.meLayer);
+  } else {
+    state.meMarker.setLatLng(latLng);
+  }
+  if (center) state.map.setView(latLng, Math.max(state.map.getZoom() || 0, 15));
+}
+
+async function locateMe() {
+  if (!navigator.geolocation) {
+    setMapStatus("Trình duyệt không hỗ trợ định vị.", true);
+    return;
+  }
+  setMapStatus("Đang lấy vị trí của bạn…");
+  const pos = await watchLocation();
+  if (!pos) {
+    setMapStatus("Không lấy được vị trí của bạn (có thể bạn đã chặn quyền định vị).", true);
+    return;
+  }
+  drawMyLocation(true);
+  if (state.mapData) renderMap(state.mapData);
 }
 
 // Vị trí xe lần gần nhất (theo điểm + tuyến) giữ trong trình duyệt tối đa 5 phút:
@@ -2470,6 +2529,7 @@ function watchLocation() {
       (pos) => {
         state.userPos = { lat: pos.coords.latitude, lng: pos.coords.longitude, at: Date.now() };
         renderWalkLine();
+        if (state.view === "map") drawMyLocation();
         if (state.view === "arrivals" && state.buses.length) renderBuses();
         if (first) {
           first = false;

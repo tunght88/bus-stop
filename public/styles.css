@@ -1457,6 +1457,38 @@ button {
   cursor: pointer;
 }
 
+.map-locate {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  background: #fff;
+  color: #1d4ed8;
+  border: 0;
+  border-radius: 6px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  cursor: pointer;
+}
+
+.map-locate:hover {
+  background: #f1f5f9;
+}
+
+.me-marker {
+  background: none;
+  border: 0;
+}
+
+.me-dot {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #2563eb;
+  border: 3px solid #fff;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.45), 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+
 .bus-pin {
   position: relative;
 }
